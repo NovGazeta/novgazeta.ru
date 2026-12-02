@@ -8,6 +8,7 @@ import {
   preferredNegotiableType,
 } from '@/lib/acceptNegotiation';
 import { HTML_CDN_CACHE_CONTROL, HTML_CDN_CACHE_CONTROL_SHORT } from '@/lib/cacheHeaders';
+import { getDefaultLocale } from '@/lib/i18n';
 import { resolveLocaleRouting } from '@/lib/localeRouting';
 import { buildMarkdownForPath } from '@/lib/markdownViews';
 
@@ -28,6 +29,18 @@ function applyHtmlCacheHeaders(pathname: string, response: Response): Response {
   return response;
 }
 
+function isRedirectToHome(response: Response, siteOrigin: string): boolean {
+  if (response.status < 300 || response.status >= 400) return false;
+  const location = response.headers.get('Location');
+  if (!location) return false;
+  try {
+    const path = new URL(location, siteOrigin).pathname.replace(/\/+$/, '') || '/';
+    return path === '/';
+  } catch {
+    return location === '/' || location === '';
+  }
+}
+
 export const onRequest = defineMiddleware(async (context, next) => {
   const pathname = context.url.pathname;
   const routing = resolveLocaleRouting(pathname, context.url.search);
@@ -44,6 +57,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (routing?.type === 'rewrite') {
     // Keep the browser URL (prefixless) for canonicals / active nav.
     context.locals.publicPathname = pathname;
+    // Survive Vercel dropping params.locale after next('/ru/…').
+    context.locals.forcedLocale = getDefaultLocale();
   }
 
   const chosen = preferredNegotiableType(context.request.headers.get('accept'));
@@ -62,6 +77,23 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   const response =
     routing?.type === 'rewrite' ? await next(routing.location) : await next();
+
+  // If a [locale] page fell back to redirect('/') because locale params were
+  // missing, turn that into a real 404 instead of bouncing to the homepage.
+  // Skip intentional home redirects from `/` itself and bare `/page/N` clamps.
+  const publicBase = publicPath.replace(/\/+$/, '') || '/';
+  const mayBeMissingLocaleGuard =
+    routing?.type === 'rewrite' &&
+    publicBase !== '/' &&
+    !publicBase.startsWith('/page/') &&
+    isRedirectToHome(response, context.url.origin);
+
+  if (mayBeMissingLocaleGuard) {
+    const notFound = await context.rewrite('/404');
+    appendVaryAccept(notFound.headers);
+    return applyHtmlCacheHeaders(pathname, notFound);
+  }
+
   appendVaryAccept(response.headers);
   return applyHtmlCacheHeaders(pathname, response);
 });

@@ -7,6 +7,7 @@ const PASSTHROUGH_EXACT = new Set([
   '/sitemap.xml',
   '/rss.xml',
   '/llms.txt',
+  '/404',
   '/favicon.ico',
   '/favicon.svg',
   '/site.webmanifest',
@@ -68,6 +69,9 @@ export function resolveLocaleRouting(pathname: string, search = ''): LocaleRouti
     return { type: 'redirect', location: `${bare}${qs}` };
   }
 
+  // Always rewrite under the sole locale. Bare unknown paths like `/foo` would
+  // otherwise match `pages/[locale]/index.astro` with locale="foo" and render
+  // the homepage at 200.
   const internal = pathname === '/' ? prefix : `${prefix}${pathname}`;
   return { type: 'rewrite', location: `${internal}${qs}` };
 }

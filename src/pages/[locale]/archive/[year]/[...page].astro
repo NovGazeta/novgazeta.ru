@@ -3,14 +3,14 @@ import BaseLayout from '@/layouts/BaseLayout.astro';
 import Pagination from '@/components/Pagination.astro';
 import { getDataProvider } from '@/lib/db';
 import { fillUiTemplate, formatDayMonthUtc, formatMonthLong, getLocaleConfig } from '@/lib/i18n';
-import { parseLocaleParam } from '@/lib/localizedPages';
+import { resolveRouteLocale } from '@/lib/localizedPages';
 import { getAdjacentPageUrls } from '@/lib/pagination';
 import type { Article, Author } from '@/lib/types';
 import { articleHref, formatPageTitle, localeHref } from '@/lib/site';
 
-const parsedLocale = parseLocaleParam(Astro.params.locale);
+const parsedLocale = resolveRouteLocale(Astro.params.locale, Astro.locals);
 if (!parsedLocale) {
-  return Astro.redirect('/');
+  return Astro.rewrite('/404');
 }
 const locale = parsedLocale;
 

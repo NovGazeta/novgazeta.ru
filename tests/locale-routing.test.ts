@@ -12,6 +12,7 @@ describe('localeRouting (single-locale preset)', () => {
     assert.equal(shouldSkipLocaleRouting('/sitemap.xml'), true);
     assert.equal(shouldSkipLocaleRouting('/rss.xml'), true);
     assert.equal(shouldSkipLocaleRouting('/llms.txt'), true);
+    assert.equal(shouldSkipLocaleRouting('/404'), true);
     assert.equal(shouldSkipLocaleRouting('/i18n-runtime.js'), true);
     assert.equal(shouldSkipLocaleRouting('/_astro/foo.js'), true);
     assert.equal(shouldSkipLocaleRouting('/archive'), false);
@@ -29,6 +30,13 @@ describe('localeRouting (single-locale preset)', () => {
     });
     // Served by pages/rss.xml.ts — must not be middleware-rewritten
     assert.equal(resolveLocaleRouting('/rss.xml'), null);
+    // Custom error page must stay at /404 (Astro.rewrite('/404') from pages)
+    assert.equal(resolveLocaleRouting('/404'), null);
+    // Unknown paths still rewrite so they don't match [locale]=segment as home
+    assert.deepEqual(resolveLocaleRouting('/no-such-page-xyz'), {
+      type: 'rewrite',
+      location: '/ru/no-such-page-xyz',
+    });
   });
 
   it('redirects default-locale prefixed paths to the public bare URL', () => {
