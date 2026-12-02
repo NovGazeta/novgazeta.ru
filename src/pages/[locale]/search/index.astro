@@ -4,12 +4,12 @@ import SearchEmptyState from '@/components/SearchEmptyState.astro';
 import SearchForm from '@/components/SearchForm.astro';
 import { getDataProvider } from '@/lib/db';
 import { getLocaleConfig } from '@/lib/i18n';
-import { parseLocaleParam } from '@/lib/localizedPages';
+import { resolveRouteLocale } from '@/lib/localizedPages';
 import { formatPageTitle, getSiteName, searchHref } from '@/lib/site';
 
-const locale = parseLocaleParam(Astro.params.locale);
+const locale = resolveRouteLocale(Astro.params.locale, Astro.locals);
 if (!locale) {
-  return Astro.redirect('/');
+  return Astro.rewrite('/404');
 }
 
 const legacyQuery = (Astro.url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
