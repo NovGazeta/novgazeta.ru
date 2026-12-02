@@ -1,5 +1,6 @@
 import { defineConfig, envField } from 'astro/config';
 import vercel from '@astrojs/vercel';
+import pkg from './src/lib/pkg';
 
 /** Hostname from PUBLIC_MEDIA_BASE_URL for Astro image.domains; skipped when empty (local public/). */
 function mediaHostname(): string | undefined {
@@ -15,7 +16,7 @@ function mediaHostname(): string | undefined {
 const mediaHost = mediaHostname();
 
 export default defineConfig({
-  site: process.env.PUBLIC_SITE_URL || 'https://astro-newspaper.vercel.app',
+  site: process.env.PUBLIC_SITE_URL || pkg.homepage || 'https://astro-newspaper.vercel.app',
   output: 'server',
   adapter: vercel({
     webAnalytics: { enabled: true },
@@ -39,12 +40,14 @@ export default defineConfig({
         context: 'client',
         access: 'public',
         optional: true,
+        default: 'Astro Herald',
       }),
       PUBLIC_SITE_URL: envField.string({
         context: 'client',
         access: 'public',
         optional: true,
         url: true,
+        default: pkg.homepage || 'https://astro-newspaper.vercel.app',
       }),
       PUBLIC_EDITORIAL_EMAIL: envField.string({
         context: 'client',
@@ -88,7 +91,6 @@ export default defineConfig({
       }),
       // ── Public: data backend ──────────────────────────────────────────────
       PUBLIC_DATA_SOURCE: envField.enum({
-
         context: 'server',
         access: 'public',
         values: [
@@ -106,13 +108,11 @@ export default defineConfig({
         ],
         default: 'markdown',
       }),
-
       PRIVATE_MARKDOWN_ARTICLES_DIR: envField.string({
         context: 'server',
         access: 'secret',
         optional: true,
       }),
-
       // ── Private: Turso ────────────────────────────────────────────────────
       PRIVATE_TURSO_DATABASE_URL: envField.string({
         context: 'server',
@@ -124,7 +124,6 @@ export default defineConfig({
         access: 'secret',
         optional: true,
       }),
-
       // ── Private: Cloudflare D1 ────────────────────────────────────────────
       PRIVATE_CLOUDFLARE_ACCOUNT_ID: envField.string({
         context: 'server',
@@ -141,7 +140,6 @@ export default defineConfig({
         access: 'secret',
         optional: true,
       }),
-
       // ── Private: Supabase ─────────────────────────────────────────────────
       PRIVATE_SUPABASE_URL: envField.string({
         context: 'server',
@@ -158,7 +156,6 @@ export default defineConfig({
         access: 'secret',
         optional: true,
       }),
-
       // ── Private: Postgres ─────────────────────────────────────────────────
       PRIVATE_POSTGRES_URL: envField.string({
         context: 'server',
@@ -177,7 +174,6 @@ export default defineConfig({
         optional: true,
         default: 'require',
       }),
-
       // ── Private: media upload ─────────────────────────────────────────────
       PRIVATE_MEDIA_UPLOAD_TARGET: envField.enum({
         context: 'server',

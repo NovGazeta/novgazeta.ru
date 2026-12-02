@@ -6,7 +6,7 @@
   "version": "0.0.1",
   "private": true,
   "license": "MIT",
-	"homepage": "https://ohmybeer.ru/",
+	"homepage": "https://astro-newspaper.vercel.app",
 	"repository": {
 		"type": "git",
 		"url": "https://github.com/Saturnych/astro-newspaper.ru"
