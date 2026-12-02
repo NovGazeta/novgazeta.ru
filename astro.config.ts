@@ -87,6 +87,11 @@ export default defineConfig({
         optional: true,
         default: 'Astro Herald',
       }),
+      PUBLIC_SITE_DESCRIPTION: envField.string({
+        context: 'client',
+        access: 'public',
+        optional: true,
+      }),
       PUBLIC_SITE_URL: envField.string({
         context: 'client',
         access: 'public',

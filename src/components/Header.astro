@@ -3,6 +3,8 @@ import LanguageSwitcher from './LanguageSwitcher.astro';
 import ThemeToggle from './ThemeToggle.astro';
 import {
   getBrandName,
+  getSiteDescription,
+  hasSiteDescriptionOverride,
   getTelegramUrl,
   homeHref,
   requestPublicPathname,
@@ -33,6 +35,8 @@ const telegramUrl = getTelegramUrl();
 const locale = localeProp ?? getDefaultLocale();
 const cfg = getLocaleConfig(locale);
 const brandName = getBrandName(locale);
+const siteDescription = getSiteDescription(locale);
+const siteDescriptionLocked = hasSiteDescriptionOverride();
 
 function isActive(href: string, localePath?: string): boolean {
   if (localePath === '') {
@@ -78,8 +82,11 @@ function isActive(href: string, localePath?: string): boolean {
 <header class="astronews" data-astronews>
   <div class="container">
     <div class="astronews-top">
-      <span class="astronews-top__tagline" data-i18n-tagline>
-        {cfg.tagline}
+      <span
+        class="astronews-top__tagline"
+        data-i18n-tagline={siteDescriptionLocked ? undefined : true}
+      >
+        {siteDescription}
       </span>
 
       <div class="astronews-top__right">
