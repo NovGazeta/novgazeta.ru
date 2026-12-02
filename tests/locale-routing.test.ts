@@ -11,6 +11,7 @@ describe('localeRouting (single-locale preset)', () => {
     assert.equal(shouldSkipLocaleRouting('/robots.txt'), true);
     assert.equal(shouldSkipLocaleRouting('/sitemap.xml'), true);
     assert.equal(shouldSkipLocaleRouting('/rss.xml'), true);
+    assert.equal(shouldSkipLocaleRouting('/llms.txt'), true);
     assert.equal(shouldSkipLocaleRouting('/i18n-runtime.js'), true);
     assert.equal(shouldSkipLocaleRouting('/_astro/foo.js'), true);
     assert.equal(shouldSkipLocaleRouting('/archive'), false);

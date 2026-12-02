@@ -6,6 +6,7 @@ const PASSTHROUGH_EXACT = new Set([
   '/robots.txt',
   '/sitemap.xml',
   '/rss.xml',
+  '/llms.txt',
   '/favicon.ico',
   '/favicon.svg',
   '/site.webmanifest',
