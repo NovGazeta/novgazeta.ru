@@ -153,7 +153,7 @@ const en = {
     'footer.sections': 'Sections',
     'footer.subscribe': 'Subscribe',
     'footer.nav': 'Footer navigation',
-    'footer.rights': 'All rights reserved.',
+    'footer.rights': 'All rights public.',
     'footer.builtWith': 'Built with:',
     'skip.toContent': 'Skip to content',
     'search.label': 'Search articles',
