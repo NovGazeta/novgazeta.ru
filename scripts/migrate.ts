@@ -448,7 +448,11 @@ async function ensureSqliteDictionaryLanguage(db: {
   }
 }
 
-async function applySqliteSchemaFile(db: SqliteDb, schemaPath: string, label: string): Promise<void> {
+async function applySqliteSchemaFile(
+  db: SqliteDb,
+  schemaPath: string,
+  label: string
+): Promise<void> {
   if (!fsSync.existsSync(schemaPath)) {
     console.warn(`[${label}] Schema file not found: ${schemaPath} — skipping apply`);
     return;
@@ -465,7 +469,9 @@ async function applySqliteSchemaFile(db: SqliteDb, schemaPath: string, label: st
     )
     .filter(Boolean);
 
-  console.log(`[${label}] Applying schema (${statements.length} statements) from ${path.basename(schemaPath)}...`);
+  console.log(
+    `[${label}] Applying schema (${statements.length} statements) from ${path.basename(schemaPath)}...`
+  );
   for (const sql of statements) {
     await db.execute(sql);
   }
@@ -787,10 +793,7 @@ async function migrateToSupabase(
       const batch = rows || [];
       for (const row of batch) {
         if (!row?.slug) continue;
-        table.map.set(
-          entityKey(String(row.language || 'en'), String(row.slug)),
-          String(row.id)
-        );
+        table.map.set(entityKey(String(row.language || 'en'), String(row.slug)), String(row.id));
       }
       if (batch.length < SUPABASE_SELECT_PAGE) break;
       from += SUPABASE_SELECT_PAGE;

@@ -141,10 +141,7 @@ export function formatAgentSearchResultsMarkdown(
     return 'No results found.\n';
   }
 
-  const blocks = [
-    `# Search results for: ${JSON.stringify(query)}`,
-    '',
-  ];
+  const blocks = [`# Search results for: ${JSON.stringify(query)}`, ''];
 
   const origin = siteUrl.replace(/\/+$/, '');
   for (const [index, { article, score }] of articles.entries()) {
@@ -196,7 +193,10 @@ export async function runAgentSearch(
   };
 }
 
-export async function parseAgentSearchQuery(request: Request, url: URL): Promise<{
+export async function parseAgentSearchQuery(
+  request: Request,
+  url: URL
+): Promise<{
   query: string | null;
   error?: string;
   status?: number;

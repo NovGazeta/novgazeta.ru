@@ -1,5 +1,8 @@
+import { globSync } from 'node:fs';
+import path from 'node:path';
 import { defineConfig, envField } from 'astro/config';
 import vercel from '@astrojs/vercel';
+import { localeCodes, locales } from './src/config';
 import pkg from './src/lib/pkg';
 
 /** Hostname from PUBLIC_MEDIA_BASE_URL for Astro image.domains; skipped when empty (local public/). */
@@ -13,6 +16,47 @@ function mediaHostname(): string | undefined {
   }
 }
 
+/** Same roots as MarkdownProvider: env override, else per-locale markdownArticlesDir. */
+function configuredMarkdownRoots(): string[] {
+  const fromEnv = process.env.PRIVATE_MARKDOWN_ARTICLES_DIR?.trim().replace(/^['"]|['"]$/g, '');
+  if (fromEnv) return [fromEnv];
+  return localeCodes.map((code) => locales[code].markdownArticlesDir);
+}
+
+/**
+ * NFT cannot see dynamic `fs.readdir` paths, so Vercel serverless omits markdown
+ * unless we force-include it. Always emit project-root-relative `./…` paths —
+ * absolute matches prefixed with `./` break `new URL(file, config.root)`.
+ */
+function markdownFilesForVercel(): string[] {
+  const projectRoot = process.cwd();
+  const files = new Set<string>();
+
+  for (const root of configuredMarkdownRoots()) {
+    const absRoot = path.resolve(projectRoot, root.trim());
+    let matches: string[] = [];
+    try {
+      matches = globSync('**/*.md', { cwd: absRoot });
+    } catch {
+      continue;
+    }
+
+    for (const rel of matches) {
+      const absFile = path.join(absRoot, rel);
+      const projectRel = path.relative(projectRoot, absFile);
+      if (projectRel.startsWith('..') || path.isAbsolute(projectRel)) {
+        console.warn(
+          `[astro.config] Skipping markdown outside project root for includeFiles: ${absFile}`
+        );
+        continue;
+      }
+      files.add(`./${projectRel.replace(/\\/g, '/')}`);
+    }
+  }
+
+  return [...files];
+}
+
 const mediaHost = mediaHostname();
 
 export default defineConfig({
@@ -21,6 +65,7 @@ export default defineConfig({
   adapter: vercel({
     webAnalytics: { enabled: true },
     imageService: true,
+    includeFiles: markdownFilesForVercel(),
   }),
   image: {
     domains: [...(mediaHost ? [mediaHost] : [])],

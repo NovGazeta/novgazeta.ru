@@ -37,13 +37,7 @@ const usesPrefix = localeCodes.length > 1;
 function resolveNavHref(code: string, link: NavLink): NavLink {
   if (link.localePath === undefined) return link;
   const path = link.localePath;
-  const href = usesPrefix
-    ? path
-      ? `/${code}/${path}`
-      : `/${code}`
-    : path
-      ? `/${path}`
-      : '/';
+  const href = usesPrefix ? (path ? `/${code}/${path}` : `/${code}`) : path ? `/${path}` : '/';
   return { ...link, href };
 }
 
@@ -69,10 +63,13 @@ export const locales: Record<LocaleCode, LocaleConfig> = Object.fromEntries(
 ) as Record<LocaleCode, LocaleConfig>;
 
 /** About / support copy keyed by locale (from `src/config/locales/{code}.ts`). */
-export const staticPages: Record<LocaleCode, Record<StaticPageId, StaticPageContent>> =
-  Object.fromEntries(
-    localeCodes.map((code) => [code, localeBundles[code].pages])
-  ) as Record<LocaleCode, Record<StaticPageId, StaticPageContent>>;
+export const staticPages: Record<
+  LocaleCode,
+  Record<StaticPageId, StaticPageContent>
+> = Object.fromEntries(localeCodes.map((code) => [code, localeBundles[code].pages])) as Record<
+  LocaleCode,
+  Record<StaticPageId, StaticPageContent>
+>;
 
 /** @deprecated Use getLocaleConfig / sharedSiteConfig — kept name for gradual migration. */
 export const siteConfig = {

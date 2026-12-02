@@ -191,9 +191,7 @@ function createSupabaseS3Config(): StorageConfig {
 
   const endpoint =
     process.env.PRIVATE_SUPABASE_S3_ENDPOINT?.trim() ||
-    (projectRef
-      ? `https://${projectRef}.storage.supabase.co/storage/v1/s3`
-      : undefined);
+    (projectRef ? `https://${projectRef}.storage.supabase.co/storage/v1/s3` : undefined);
 
   if (!endpoint) {
     throw new Error(

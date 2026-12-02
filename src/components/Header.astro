@@ -1,7 +1,13 @@
 ---
 import LanguageSwitcher from './LanguageSwitcher.astro';
 import ThemeToggle from './ThemeToggle.astro';
-import { getBrandName, getTelegramUrl, homeHref, requestPublicPathname, searchHref } from '@/lib/site';
+import {
+  getBrandName,
+  getTelegramUrl,
+  homeHref,
+  requestPublicPathname,
+  searchHref,
+} from '@/lib/site';
 import { localeCodes } from '@/config';
 import { getDefaultLocale, getLocaleConfig, isMultilingual, type LocaleCode } from '@/lib/i18n';
 
@@ -52,7 +58,10 @@ function isActive(href: string, localePath?: string): boolean {
     return localeCodes.some((code) => {
       const base = `/${code}/${localePath}`;
       if (pathname === base || pathname.startsWith(`${base}/`)) return true;
-      if (nested && (pathname === `/${code}/${nested}` || pathname.startsWith(`/${code}/${nested}/`))) {
+      if (
+        nested &&
+        (pathname === `/${code}/${nested}` || pathname.startsWith(`/${code}/${nested}/`))
+      ) {
         return true;
       }
       return false;
@@ -258,9 +267,7 @@ function isActive(href: string, localePath?: string): boolean {
       const input = form.querySelector<HTMLInputElement>('[data-search-input]');
       const raw = (input?.value || '').trim().replace(/\s+/g, ' ');
       const locale =
-        form.getAttribute('data-search-locale') ||
-        document.documentElement.dataset.locale ||
-        'ru';
+        form.getAttribute('data-search-locale') || document.documentElement.dataset.locale || 'ru';
       const prefixLocale =
         Array.isArray(window.__ASTRONEWS_I18N__?.localeCodes) &&
         window.__ASTRONEWS_I18N__.localeCodes.length > 1;

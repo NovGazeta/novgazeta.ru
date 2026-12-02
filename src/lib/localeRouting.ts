@@ -49,9 +49,7 @@ export function stripKnownLocalePrefix(pathname: string): string | null {
 }
 
 export type LocaleRoutingAction =
-  | { type: 'redirect'; location: string }
-  | { type: 'rewrite'; location: string }
-  | null;
+  { type: 'redirect'; location: string } | { type: 'rewrite'; location: string } | null;
 
 /**
  * Monolingual sites: public URLs omit `/{locale}`; internally pages still live under `[locale]`.

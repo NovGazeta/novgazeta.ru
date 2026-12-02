@@ -68,14 +68,12 @@ export function absoluteUrl(pathname: string): string {
 }
 
 export function getEditorialEmail(): string {
-  const value =
-    PUBLIC_EDITORIAL_EMAIL?.trim() || sharedSiteConfig.editorialEmail?.trim() || '';
+  const value = PUBLIC_EDITORIAL_EMAIL?.trim() || sharedSiteConfig.editorialEmail?.trim() || '';
   return isLiveEmail(value) ? value : '';
 }
 
 export function getTelegramUrl(): string {
-  const value =
-    PUBLIC_TELEGRAM_URL?.trim() || sharedSiteConfig.telegramUrl?.trim() || '';
+  const value = PUBLIC_TELEGRAM_URL?.trim() || sharedSiteConfig.telegramUrl?.trim() || '';
   return isLivePublicUrl(value) ? value.replace(/\/+$/, '') : '';
 }
 
@@ -87,8 +85,7 @@ export function getDonateUrl(): string {
 
 /** External email digest signup; empty when unset or placeholder. */
 export function getNewsletterUrl(): string {
-  const value =
-    PUBLIC_NEWSLETTER_URL?.trim() || sharedSiteConfig.newsletterUrl?.trim() || '';
+  const value = PUBLIC_NEWSLETTER_URL?.trim() || sharedSiteConfig.newsletterUrl?.trim() || '';
   return isLivePublicUrl(value) ? value : '';
 }
 

@@ -52,8 +52,7 @@ export class TursoProvider implements DataProvider {
       this.db = db;
       return;
     }
-    const url =
-      readEnv('PRIVATE_TURSO_DATABASE_URL') || 'file:./.data/local.db';
+    const url = readEnv('PRIVATE_TURSO_DATABASE_URL') || 'file:./.data/local.db';
     const authToken = readEnv('PRIVATE_TURSO_AUTH_TOKEN') || undefined;
     this.db = createClient({ url, authToken }) as unknown as SqliteDb;
   }

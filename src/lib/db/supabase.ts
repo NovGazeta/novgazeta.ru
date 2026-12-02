@@ -850,9 +850,7 @@ export class SupabaseProvider implements DataProvider {
 
     const offset = (safePage - 1) * safePageSize;
     const { ids } =
-      safePage === 1
-        ? firstPage
-        : await this.searchArticleHits(q, language, safePageSize, offset);
+      safePage === 1 ? firstPage : await this.searchArticleHits(q, language, safePageSize, offset);
 
     if (ids.length === 0) {
       return {

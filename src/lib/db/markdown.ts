@@ -154,9 +154,15 @@ async function collectMarkdownFiles(dir: string): Promise<string[]> {
   return files;
 }
 
+function shouldWarnEmptyMarkdownDir(): boolean {
+  // Vercel sets VERCEL=1 even when NODE_ENV is unset/non-production.
+  return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+}
+
 export class MarkdownProvider implements DataProvider {
   private readonly roots: MarkdownArticlesRoot[];
   private cache: { fingerprint: string; articles: Article[] } | null = null;
+  private warnedEmptyRoots = new Set<string>();
 
   constructor(articlesDirOrRoots?: string | MarkdownArticlesRoot[]) {
     if (Array.isArray(articlesDirOrRoots)) {
@@ -176,6 +182,7 @@ export class MarkdownProvider implements DataProvider {
   /** Invalidate in-memory cache (useful in tests / after migrations). */
   clearCache(): void {
     this.cache = null;
+    this.warnedEmptyRoots.clear();
   }
 
   /**
@@ -263,6 +270,17 @@ export class MarkdownProvider implements DataProvider {
     const listed: Array<{ root: MarkdownArticlesRoot; filePath: string }> = [];
     for (const root of this.roots) {
       const mdFiles = await collectMarkdownFiles(root.dir);
+      if (
+        mdFiles.length === 0 &&
+        shouldWarnEmptyMarkdownDir() &&
+        !this.warnedEmptyRoots.has(root.dir)
+      ) {
+        this.warnedEmptyRoots.add(root.dir);
+        console.warn(
+          `[markdown] No .md files under "${root.dir}" (language=${root.language}). ` +
+            `On Vercel, ensure adapter includeFiles covers "${root.dir}/**/*.md".`
+        );
+      }
       for (const filePath of mdFiles) {
         listed.push({ root, filePath });
       }

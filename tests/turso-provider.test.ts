@@ -264,7 +264,10 @@ describe('TursoProvider — пагинация по тегам и поиск', (
     const provider = new TursoProvider(countingDb as never);
     const found = await provider.searchArticles('Europe');
     assert.equal(found.length, 120);
-    assert.ok(maxBindCalls.every((n) => n <= 80), `bind sizes: ${maxBindCalls.join(',')}`);
+    assert.ok(
+      maxBindCalls.every((n) => n <= 80),
+      `bind sizes: ${maxBindCalls.join(',')}`
+    );
     assert.equal(found[0].authors[0].name, 'Ivan');
     assert.equal(found[0].tags[0].name, 'News');
   });

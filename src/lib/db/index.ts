@@ -9,13 +9,7 @@ import { SupabaseProvider } from '@/lib/db/supabase';
 import { readEnv } from '@/lib/env';
 
 export type DataSourceType =
-  | 'markdown'
-  | 'turso'
-  | 'sqlite'
-  | 'supabase'
-  | 'postgres'
-  | 'd1'
-  | 'cloudflare-d1';
+  'markdown' | 'turso' | 'sqlite' | 'supabase' | 'postgres' | 'd1' | 'cloudflare-d1';
 
 const providerCache = new Map<string, DataProvider>();
 
