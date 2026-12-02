@@ -153,7 +153,7 @@ const ru = {
     'footer.sections': 'Разделы',
     'footer.subscribe': 'Подписка',
     'footer.nav': 'Навигация в подвале',
-    'footer.rights': 'Все права.',
+    'footer.rights': 'Все правы.',
     'footer.builtWith': 'Built with:',
     'skip.toContent': 'К содержанию',
     'search.label': 'Поиск по статьям',
