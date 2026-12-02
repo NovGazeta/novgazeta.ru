@@ -96,8 +96,12 @@
     "typescript",
     "markdown",
     "sqlite",
+    "turso",
     "supabase",
+    "supabase-storage",
+    "cloudflare",
     "cloudflare-r2",
-    "cloudflare-d1"
+    "cloudflare-d1",
+    "vercel"
   ]
 }
