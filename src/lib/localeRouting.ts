@@ -11,7 +11,7 @@ const PASSTHROUGH_EXACT = new Set([
   '/favicon.svg',
   '/site.webmanifest',
   '/browserconfig.xml',
-  '/og-default.jpg',
+  '/og-small.jpg',
 ]);
 
 /**

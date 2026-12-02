@@ -38,7 +38,7 @@ export async function createLocaleRssResponse(locale: LocaleCode): Promise<Respo
       `<lastBuildDate>${new Date().toUTCString()}</lastBuildDate>`,
       `<atom:link href="${escapeXml(feedUrl)}" rel="self" type="application/rss+xml" />`,
       '<image>',
-      `<url>${escapeXml(`${site}/og-default.jpg`)}</url>`,
+      `<url>${escapeXml(`${site}/og-small.jpg`)}</url>`,
       `<title>${escapeXml(siteName)}</title>`,
       `<link>${escapeXml(`${site}${home}`)}</link>`,
       '</image>',
