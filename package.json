@@ -9,7 +9,7 @@
   "homepage": "https://astro-newspaper.vercel.app",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Saturnych/astro-newspaper.ru"
+    "url": "https://github.com/Saturnych/astro-newspaper"
   },
   "bugs": {
     "url": "https://github.com/Saturnych/astro-newspaper/issues"
