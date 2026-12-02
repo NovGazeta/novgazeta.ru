@@ -10,9 +10,9 @@ describe('localeRouting (single-locale preset)', () => {
   it('skips static assets and site metadata', () => {
     assert.equal(shouldSkipLocaleRouting('/robots.txt'), true);
     assert.equal(shouldSkipLocaleRouting('/sitemap.xml'), true);
+    assert.equal(shouldSkipLocaleRouting('/rss.xml'), true);
     assert.equal(shouldSkipLocaleRouting('/i18n-runtime.js'), true);
     assert.equal(shouldSkipLocaleRouting('/_astro/foo.js'), true);
-    assert.equal(shouldSkipLocaleRouting('/rss.xml'), false);
     assert.equal(shouldSkipLocaleRouting('/archive'), false);
   });
 
@@ -26,10 +26,8 @@ describe('localeRouting (single-locale preset)', () => {
       type: 'rewrite',
       location: '/ru/search?q=1',
     });
-    assert.deepEqual(resolveLocaleRouting('/rss.xml'), {
-      type: 'rewrite',
-      location: '/ru/rss.xml',
-    });
+    // Served by pages/rss.xml.ts — must not be middleware-rewritten
+    assert.equal(resolveLocaleRouting('/rss.xml'), null);
   });
 
   it('redirects default-locale prefixed paths to the public bare URL', () => {

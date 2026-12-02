@@ -1,16 +1,21 @@
 import type { APIContext } from 'astro';
 import { getDefaultLocale, usesLocalePrefix } from '@/lib/i18n';
 import { localeFromAcceptLanguage } from '@/lib/localizedPages';
+import { createLocaleRssResponse } from '@/lib/rssFeed';
 import { localeHref } from '@/lib/site';
 
-/** Unprefixed feed → locale-scoped RSS (rewrite when monolingual, redirect when multilingual). */
+/**
+ * Unprefixed feed.
+ * Monolingual: serve the default-locale feed here (middleware must not rewrite
+ * `/rss.xml` — `next('/ru/rss.xml')` drops `params.locale` on Vercel and 404s).
+ * Multilingual: 301 to `/{locale}/rss.xml` from Accept-Language.
+ */
 export async function GET(context: APIContext) {
-  const locale =
-    localeFromAcceptLanguage(context.request.headers.get('accept-language')) || getDefaultLocale();
-
   if (!usesLocalePrefix()) {
-    return context.rewrite(`/${getDefaultLocale()}/rss.xml`);
+    return createLocaleRssResponse(getDefaultLocale());
   }
 
+  const locale =
+    localeFromAcceptLanguage(context.request.headers.get('accept-language')) || getDefaultLocale();
   return context.redirect(localeHref(locale, 'rss.xml'), 301);
 }

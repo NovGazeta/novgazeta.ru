@@ -5,15 +5,13 @@ import { getDefaultLocale, usesLocalePrefix } from '@/lib/i18n';
 const PASSTHROUGH_EXACT = new Set([
   '/robots.txt',
   '/sitemap.xml',
+  '/rss.xml',
   '/favicon.ico',
   '/favicon.svg',
   '/site.webmanifest',
   '/browserconfig.xml',
   '/og-default.jpg',
 ]);
-
-/** Dot-paths that still belong to the app (rewritten under the sole locale). */
-const APP_DOT_PATHS = new Set(['/rss.xml']);
 
 /**
  * Locale URL prefixes that may appear after switching presets (e.g. bilingual → RU-only).
@@ -28,7 +26,6 @@ export function shouldSkipLocaleRouting(pathname: string): boolean {
   if (!pathname || pathname === '/') return false;
   if (PASSTHROUGH_EXACT.has(pathname)) return true;
   if (pathname.startsWith('/_astro') || pathname.startsWith('/.')) return true;
-  if (APP_DOT_PATHS.has(pathname)) return false;
 
   const last = pathname.split('/').pop() || '';
   // Public files: /i18n-runtime.js, images, fonts, etc.
