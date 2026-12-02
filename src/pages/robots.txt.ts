@@ -7,6 +7,7 @@ export async function GET(_context: APIContext) {
   const body = `User-agent: *
 Allow: /
 Allow: /.well-known/search
+Allow: /llms.txt
 
 Disallow: /search
 Disallow: /search/
