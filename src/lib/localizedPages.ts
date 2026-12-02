@@ -5,7 +5,7 @@ import {
   type LocaleCode,
   type StaticPageId,
 } from '@/config';
-import { isLocaleCode } from '@/lib/i18n';
+import { getDefaultLocale, isLocaleCode, usesLocalePrefix } from '@/lib/i18n';
 import { localeHref } from '@/lib/localePaths';
 
 export { LOCALIZED_STATIC_PAGES };
@@ -21,6 +21,24 @@ export function getStaticPageContent(locale: LocaleCode, page: StaticPageId) {
 
 export function parseLocaleParam(value: string | undefined): LocaleCode | null {
   return isLocaleCode(value) ? value : null;
+}
+
+/**
+ * Resolve `[locale]` for a page. Prefers a valid route param; an *invalid*
+ * param (e.g. `/xx/…`) yields null → caller should `rewrite('/404')`.
+ * When the param is missing entirely (Vercel can drop it after
+ * `next('/ru/…')`), fall back to middleware `forcedLocale` / sole locale.
+ */
+export function resolveRouteLocale(
+  paramsLocale: string | undefined,
+  locals?: { forcedLocale?: LocaleCode }
+): LocaleCode | null {
+  if (paramsLocale != null && paramsLocale !== '') {
+    return parseLocaleParam(paramsLocale);
+  }
+  if (locals?.forcedLocale) return locals.forcedLocale;
+  if (!usesLocalePrefix()) return getDefaultLocale();
+  return null;
 }
 
 /** Prefer Accept-Language match, otherwise first configured locale. */
