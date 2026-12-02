@@ -1,15 +1,15 @@
 {
-  "name": "astro-newspaper",
-  "title": "Astro Herald",
-  "description": "Astro.js Newspaper Starter",
+  "name": "novgazeta.ru",
+  "title": "Новая Газета",
+  "description": "Архив Новой Газеты за 2000-2026 годы",
   "type": "module",
   "version": "0.0.1",
   "private": true,
   "license": "MIT",
-  "homepage": "https://astro-newspaper.vercel.app",
+  "homepage": "https://novgazeta.ru",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Saturnych/astro-newspaper.ru"
+    "url": "https://github.com/Saturnych/novgazeta.ru"
   },
   "bugs": {
     "url": "https://github.com/Saturnych/astro-newspaper/issues"
@@ -20,15 +20,15 @@
     "url": "https://github.com/Saturnych"
   },
   "scripts": {
-    "dev": "astro dev --host --mode development --port 4444",
-    "dev:local": "astro dev --mode development --port 4444",
-    "dev:bg": "astro dev --background --mode development --port 4444",
+    "dev": "astro dev --host --mode development --port 5555",
+    "dev:local": "astro dev --mode development --port 5555",
+    "dev:bg": "astro dev --background --mode development --port 5555",
     "dev:stop": "astro dev stop",
     "dev:status": "astro dev status",
     "dev:logs": "astro dev logs",
     "build": "astro build",
     "build:local": "prettier . --write && astro build",
-    "preview": "astro preview --host --mode development --port 4444",
+    "preview": "astro preview --host --mode development --port 5555",
     "astro": "astro",
     "astro:check": "astro check",
     "lint": "eslint .",
