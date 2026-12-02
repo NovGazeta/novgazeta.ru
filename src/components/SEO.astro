@@ -7,11 +7,16 @@ import {
   isMultilingual,
   type LocaleCode,
 } from '@/lib/i18n';
+import { buildHomeJsonLd } from '@/lib/jsonLd';
 import type { Article } from '@/lib/types';
 import {
   absoluteUrl,
+  getEditorialEmail,
+  getSiteDescription,
   getSiteName,
   getSiteUrl,
+  getTelegramUrl,
+  homeHref,
   localeHref,
   requestPublicPathname,
   rewriteLocalePath,
@@ -103,7 +108,13 @@ const hreflangAlternates = isMultilingual()
 const defaultAlternate = hreflangAlternates.find((item) => item.code === getDefaultLocale());
 const ogLocaleAlternates = hreflangAlternates.filter((item) => item.code !== locale);
 
-const jsonLd = article
+const homePath = homeHref(locale);
+const isHomePath =
+  publicPath === '/' ||
+  publicPath === homePath ||
+  localeCodes.some((code) => publicPath === `/${code}` || publicPath === `/${code}/`);
+
+const articleJsonLd = article
   ? {
       '@context': 'https://schema.org',
       '@type': 'NewsArticle',
@@ -136,7 +147,7 @@ const jsonLd = article
           }
         : {}),
       publisher: {
-        '@type': 'Organization',
+        '@type': 'NewsMediaOrganization',
         name: siteName,
         url: siteUrl,
         logo: {
@@ -150,6 +161,25 @@ const jsonLd = article
       },
     }
   : null;
+
+const telegramUrl = getTelegramUrl();
+const editorialEmail = getEditorialEmail();
+const homeJsonLd =
+  !article && isHomePath
+    ? buildHomeJsonLd({
+        siteUrl,
+        siteName,
+        description: getSiteDescription(locale) || description,
+        inLanguage: localeCfg.bcp47,
+        logoUrl: publisherLogo,
+        homeUrl: absoluteUrl(homePath),
+        searchUrlTemplate: `${siteUrl}${localeHref(locale, 'search')}/{search_term_string}`,
+        email: editorialEmail || undefined,
+        sameAs: telegramUrl ? [telegramUrl] : undefined,
+      })
+    : null;
+
+const jsonLd = articleJsonLd ?? homeJsonLd;
 ---
 
 <title>{title}</title>
