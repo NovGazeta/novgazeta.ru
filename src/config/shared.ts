@@ -1,9 +1,9 @@
 /** Shared settings that do not depend on UI language. */
 export const sharedSiteConfig = {
   /** Used when `PUBLIC_SITE_URL` is unset or not a live public URL. */
-  fallbackSiteUrl: 'https://astro-newspaper.vercel.app',
+  fallbackSiteUrl: 'https://novgazeta.ru',
   /** Fallbacks when matching `PUBLIC_*` env vars are unset. Prefer env. */
-  editorialEmail: '',
+  editorialEmail: 'info@novgazeta.ru',
   telegramUrl: '',
   donateUrl: '',
   newsletterUrl: '',

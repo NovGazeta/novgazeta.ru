@@ -5,9 +5,9 @@ const ru = {
   label: 'RU',
   htmlLang: 'ru',
   bcp47: 'ru-RU',
-  siteName: 'Вестник Astro',
-  shortName: 'Вестник',
-  tagline: 'Независимое издание',
+  siteName: 'Новая Газета',
+  shortName: 'Новая Газета',
+  tagline: 'Архив Новой Газеты за 2000-2026 годы',
   footerTagline: 'Независимое издание: аналитика, репортажи, архив номеров и авторские колонки.',
   markdownArticlesDir: './src/content/ru/articles',
   navMain: [
