@@ -1,0 +1,103 @@
+{
+  "name": "astro-newspaper",
+  "title": "Astro Herald",
+  "description": "Astro.js Newspaper Starter",
+  "type": "module",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+	"homepage": "https://ohmybeer.ru/",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/Saturnych/astro-newspaper.ru"
+	},
+	"bugs": {
+		"url": "https://github.com/Saturnych/astro-newspaper/issues"
+	},
+	"author": {
+		"name": "Denis Glebko",
+		"email": "saturnych@gmail.com",
+		"url": "https://github.com/Saturnych"
+	},
+  "scripts": {
+    "dev": "astro dev --host --mode development --port 4444",
+    "dev:local": "astro dev --mode development --port 4444",
+    "dev:bg": "astro dev --background --mode development --port 4444",
+    "dev:stop": "astro dev stop",
+    "dev:status": "astro dev status",
+    "dev:logs": "astro dev logs",
+    "build": "astro build",
+    "build:local": "prettier . --write && astro build",
+    "preview": "astro preview --host --mode development --port 4444",
+    "astro": "astro",
+    "astro:check": "astro check",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write \"src/**/*.{ts,tsx,astro,css,json,md}\" \"scripts/**/*.ts\" \"tests/**/*.ts\" \"*.{json,mjs,ts}\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx,astro,css,json,md}\" \"scripts/**/*.ts\" \"tests/**/*.ts\" \"*.{json,md}\"",
+    "format:all": "prettier . --write",
+    "migrate": "tsx scripts/migrate.ts",
+    "migrate:skip": "tsx scripts/migrate.ts --skip-existing",
+    "migrate:env": "tsx scripts/migrate.ts --env-file",
+    "media:dry-run": "tsx scripts/upload-media.ts --dry-run",
+    "media:upload": "tsx scripts/upload-media.ts",
+    "media:public": "tsx scripts/upload-media.ts --dir public/_assets --env-file .env.local",
+    "r2:dry-run": "tsx scripts/upload-media.ts --target=r2 --dry-run",
+    "r2:dry-run:env": "tsx scripts/upload-media.ts --target=r2 --dry-run --env-file .env.local",
+    "r2:public": "tsx scripts/upload-media.ts --target=r2 --dir public/_assets --env-file .env.local",
+    "r2:upload": "tsx scripts/upload-media.ts --target=r2",
+    "supabase:upload": "tsx scripts/upload-media.ts --target=supabase",
+    "supabase:dry-run": "tsx scripts/upload-media.ts --target=supabase --dry-run",
+    "verify": "npm run astro:check && npm run lint && npm run format:check",
+    "test": "npx tsx --test tests/*.test.ts",
+    "test:translit": "npx tsx --test tests/translit.test.ts",
+    "test:md": "npx tsx --test tests/markdown-provider.test.ts",
+    "test:supabase": "npx tsx --test tests/supabase-provider.test.ts",
+    "test:postgres": "npx tsx --test tests/postgres-provider.test.ts",
+    "test:turso": "npx tsx --test tests/turso-provider.test.ts",
+    "test:d1": "npx tsx --test tests/d1-provider.test.ts"
+  },
+  "dependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@astrojs/rss": "^4.0.19",
+    "@astrojs/vercel": "^11.0.22",
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/lora": "^5.3.0",
+    "@fontsource/playfair-display": "^5.3.0",
+    "@libsql/client": "^0.18.0",
+    "@supabase/supabase-js": "^2.119.2",
+    "astro": "^7.4.13",
+    "gray-matter": "^4.0.3",
+    "marked": "^18.3.0",
+    "pg": "^8.23.1",
+    "sanitize-html": "^2.18.2"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1180.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/sanitize-html": "^2.16.2",
+    "dotenv": "^18.0.10",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "eslint-plugin-astro": "^3.2.3",
+    "prettier": "^3.10.1",
+    "prettier-plugin-astro": "^1.1.2",
+    "tsx": "^4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.74.0"
+  },
+  "engines": {
+    "node": "^22.23.4 || ^24.22.1"
+  },
+  "keywords": [
+    "astrojs",
+    "typescript",
+    "markdown",
+    "sqlite",
+    "supabase",
+    "cloudflare-r2",
+    "cloudflare-d1"
+  ]
+}

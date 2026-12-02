@@ -1,0 +1,67 @@
+---
+/**
+ * Soft locale redirect for legacy unprefixed URLs when multilingual
+ * (`/authors` → `/en/authors`). In single-locale mode, public URLs are already
+ * prefixless — send the visitor to the bare path (middleware normally rewrites).
+ */
+import { localeCodes } from '@/config';
+import { getDefaultLocale, isMultilingual, LOCALE_STORAGE_KEY } from '@/lib/i18n';
+import { localeFromAcceptLanguage } from '@/lib/localizedPages';
+import { localeHref } from '@/lib/site';
+
+interface Props {
+  /** Path after `/{locale}/`, e.g. `authors`, `archive/2024`, `search/foo`. Empty = locale home. */
+  path?: string;
+}
+
+const { path = '' } = Astro.props;
+const suffix = String(path || '')
+  .replace(/^\/+|\/+$/g, '')
+  .replace(/\/{2,}/g, '/');
+
+if (!isMultilingual()) {
+  const locale = getDefaultLocale();
+  const target = suffix ? localeHref(locale, ...suffix.split('/')) : localeHref(locale);
+  return Astro.redirect(target + Astro.url.search, 302);
+}
+
+const fallback = localeFromAcceptLanguage(Astro.request.headers.get('accept-language'));
+const fallbackHref = suffix ? `/${fallback}/${suffix}` : `/${fallback}`;
+const codes = [...localeCodes];
+---
+
+<!doctype html>
+<html lang={fallback}>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="refresh" content={`0;url=${fallbackHref}`} />
+    <link rel="canonical" href={fallbackHref} />
+    <title>Redirecting…</title>
+    <script
+      is:inline
+      define:vars={{
+        fallback,
+        suffix,
+        storageKey: LOCALE_STORAGE_KEY,
+        localeCodes: codes,
+      }}
+    >
+      (function () {
+        let locale = fallback;
+        try {
+          const stored = localStorage.getItem(storageKey);
+          if (stored && localeCodes.indexOf(stored) !== -1) {
+            locale = stored;
+          }
+        } catch {
+          /* ignore quota / private mode */
+        }
+        let href = suffix ? '/' + locale + '/' + suffix : '/' + locale;
+        if (location.search) href += location.search;
+        if (location.hash) href += location.hash;
+        location.replace(href);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -1,0 +1,41 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import SearchEmptyState from '@/components/SearchEmptyState.astro';
+import SearchForm from '@/components/SearchForm.astro';
+import { getDataProvider } from '@/lib/db';
+import { getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { formatPageTitle, getSiteName, searchHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const legacyQuery = (Astro.url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
+if (legacyQuery) {
+  return Astro.redirect(searchHref(locale, legacyQuery));
+}
+
+const provider = getDataProvider();
+const ui = getLocaleConfig(locale).ui;
+const siteName = getSiteName(locale);
+const [tags, rubrics, latest] = await Promise.all([
+  provider.getTagsWithCount(locale),
+  provider.getRubricsWithCount(locale),
+  provider.getLatestArticles(1, 3, locale),
+]);
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, ui['search.pageTitle'])}
+  description={ui['search.pageDescription'].replace('{siteName}', siteName)}
+  noindex
+>
+  <h1 class="page-heading" data-i18n="search.pageTitle">
+    {ui['search.pageTitle']}
+  </h1>
+  <SearchForm locale={locale} autofocus id="search-page-q" />
+  <SearchEmptyState locale={locale} query="" tags={tags} rubrics={rubrics} latest={latest.items} />
+</BaseLayout>

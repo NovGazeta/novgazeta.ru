@@ -1,0 +1,544 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import Pagination from '@/components/Pagination.astro';
+import { getDataProvider } from '@/lib/db';
+import { fillUiTemplate, formatDayMonthUtc, formatMonthLong, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { getAdjacentPageUrls } from '@/lib/pagination';
+import type { Article, Author } from '@/lib/types';
+import { articleHref, formatPageTitle, localeHref } from '@/lib/site';
+
+const parsedLocale = parseLocaleParam(Astro.params.locale);
+if (!parsedLocale) {
+  return Astro.redirect('/');
+}
+const locale = parsedLocale;
+
+const PAGE_SIZE = 24;
+
+const year = Number(Astro.params.year);
+const pageParam = Astro.params.page; // undefined for /en/archive/2026, or '2' for /en/archive/2026/2
+const page = pageParam ? Number(pageParam) : 1;
+const archiveIndex = localeHref(locale, 'archive');
+const yearBase = localeHref(locale, 'archive', year);
+
+if (!Number.isInteger(year) || !Number.isInteger(page) || page < 1) {
+  return Astro.redirect(archiveIndex);
+}
+
+if (pageParam === '1') {
+  return Astro.redirect(yearBase);
+}
+
+const provider = getDataProvider();
+const result = await provider.getArticlesByYear(year, page, PAGE_SIZE, locale);
+
+if (result.total === 0) {
+  return Astro.redirect(archiveIndex);
+}
+
+if (result.page !== page) {
+  return Astro.redirect(result.page === 1 ? yearBase : `${yearBase}/${result.page}`);
+}
+
+const ui = getLocaleConfig(locale).ui;
+
+function getArticleAuthors(article: Article): Author[] {
+  if (Array.isArray(article.authors) && article.authors.length > 0) {
+    return article.authors;
+  }
+  return article.author ? [article.author] : [];
+}
+
+interface MonthGroup {
+  monthIndex: number;
+  anchorId: string;
+  label: string;
+  articles: Article[];
+}
+
+function groupArticlesByMonth(articles: Article[]): MonthGroup[] {
+  const map = new Map<number, MonthGroup>();
+
+  for (const article of articles) {
+    const d = new Date(article.publishedAt);
+    const monthIndex = d.getUTCMonth();
+    const monthNum = String(monthIndex + 1).padStart(2, '0');
+
+    let group = map.get(monthIndex);
+    if (!group) {
+      group = {
+        monthIndex,
+        anchorId: `month-${monthNum}`,
+        label: formatMonthLong(locale, monthIndex),
+        articles: [],
+      };
+      map.set(monthIndex, group);
+    }
+
+    group.articles.push(article);
+  }
+
+  return Array.from(map.values());
+}
+
+const monthGroups = groupArticlesByMonth(result.items);
+const pageTitle =
+  result.page > 1
+    ? fillUiTemplate(locale, 'archive.yearTitlePaged', { year, page: result.page })
+    : fillUiTemplate(locale, 'archive.yearTitle', { year });
+const pageDescription = fillUiTemplate(locale, 'archive.yearDescription', { year });
+const archiveBase = yearBase;
+const { prevUrl, nextUrl } = getAdjacentPageUrls(
+  result.page,
+  result.totalPages,
+  archiveBase,
+  archiveBase
+);
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, pageTitle)}
+  description={pageDescription}
+  image={result.items[0]?.coverImage}
+  canonicalUrl={yearBase}
+  noindex={result.page > 1}
+  prevUrl={prevUrl}
+  nextUrl={nextUrl}
+>
+  <header class="archive-header">
+    <div class="archive-header-main">
+      <a href={archiveIndex} class="archive-back-link" data-i18n="archive.backYears">
+        {ui['archive.backYears']}
+      </a>
+      <h1 class="archive-title" data-i18n-template="archive.yearHeading" data-year={year}>
+        {fillUiTemplate(locale, 'archive.yearHeading', { year })}
+      </h1>
+    </div>
+    <p class="archive-total">
+      <span data-i18n="archive.yearTotalLabel">{ui['archive.yearTotalLabel']}</span>{' '}
+      <strong>{result.total}</strong>
+    </p>
+  </header>
+
+  <div class="archive-layout">
+    <aside
+      class="archive-sidebar"
+      aria-label={ui['archive.monthsAria']}
+      data-i18n-attr="aria-label:archive.monthsAria"
+    >
+      <div class="archive-sidebar-sticky">
+        <p
+          class="archive-sidebar-heading"
+          data-i18n-template="archive.monthsHeading"
+          data-year={year}
+        >
+          {fillUiTemplate(locale, 'archive.monthsHeading', { year })}
+        </p>
+        <ul class="archive-months-list">
+          {monthGroups.map((group, idx) => (
+            <li>
+              <a
+                href={`#${group.anchorId}`}
+                class:list={['archive-month-link', { 'is-active': idx === 0 }]}
+                data-month-link={group.anchorId}
+              >
+                <span class="archive-month-name" data-i18n-month={group.monthIndex}>
+                  {group.label}
+                </span>
+                <span class="archive-month-count">{group.articles.length}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </aside>
+
+    <div class="archive-feed">
+      {monthGroups.map((group) => (
+        <section
+          id={group.anchorId}
+          class="archive-month-section"
+          data-month-section={group.anchorId}
+          aria-labelledby={`${group.anchorId}-heading`}
+        >
+          <div class="archive-month-header">
+            <h2
+              id={`${group.anchorId}-heading`}
+              class="archive-month-title"
+              data-i18n-month={group.monthIndex}
+            >
+              {group.label}
+            </h2>
+            <span class="archive-month-badge">{group.articles.length}</span>
+          </div>
+
+          <ul class="archive-list">
+            {group.articles.map((article) => {
+              const authors = getArticleAuthors(article);
+              const publishedAt = new Date(article.publishedAt);
+
+              return (
+                <li class="archive-item">
+                  <time
+                    class="archive-item-date"
+                    datetime={publishedAt.toISOString()}
+                    data-i18n-daymonth={publishedAt.toISOString()}
+                  >
+                    {formatDayMonthUtc(locale, publishedAt)}
+                  </time>
+
+                  <div class="archive-item-content">
+                    <div class="archive-item-meta">
+                      {article.rubric?.name && (
+                        <a
+                          href={localeHref(locale, 'rubric', article.rubric.slug)}
+                          class="archive-item-rubric"
+                        >
+                          {article.rubric.name}
+                        </a>
+                      )}
+                      {article.genre && <span class="archive-item-genre">· {article.genre}</span>}
+                      {authors.length > 0 && (
+                        <span class="archive-item-authors">
+                          ·{' '}
+                          {authors.map((author, idx) => (
+                            <>
+                              {idx > 0 && ', '}
+                              <a
+                                href={localeHref(locale, 'author', author.slug)}
+                                class="archive-item-author-link"
+                              >
+                                {author.name}
+                              </a>
+                            </>
+                          ))}
+                        </span>
+                      )}
+                    </div>
+
+                    <a href={articleHref(article)} class="archive-item-title">
+                      {article.title}
+                    </a>
+
+                    {article.subtitle && <p class="archive-item-subtitle">{article.subtitle}</p>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </div>
+
+  <Pagination
+    currentPage={result.page}
+    totalPages={result.totalPages}
+    baseUrl={yearBase}
+    firstPageUrl={yearBase}
+  />
+</BaseLayout>
+
+<script>
+  const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('[data-month-link]'));
+  const sections = Array.from(document.querySelectorAll<HTMLElement>('[data-month-section]'));
+
+  if (links.length > 0 && sections.length > 0 && 'IntersectionObserver' in window) {
+    const setActive = (id: string) => {
+      for (const link of links) {
+        link.classList.toggle('is-active', link.dataset.monthLink === id);
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+
+        if (visible[0]?.target instanceof HTMLElement) {
+          const id = visible[0].target.dataset.monthSection;
+          if (id) setActive(id);
+        }
+      },
+      {
+        rootMargin: '-15% 0px -70% 0px',
+        threshold: 0,
+      }
+    );
+
+    for (const section of sections) {
+      observer.observe(section);
+    }
+  }
+</script>
+
+<style>
+  .archive-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem;
+    border-bottom: 2px solid var(--border-strong, #1a1a1a);
+    margin-bottom: 2.25rem;
+    padding-bottom: 0.9rem;
+  }
+
+  .archive-back-link {
+    display: inline-block;
+    margin-bottom: 0.45rem;
+    font-size: 0.98rem;
+    text-decoration: none;
+    color: inherit;
+    opacity: 0.72;
+  }
+
+  .archive-back-link:hover {
+    opacity: 1;
+    text-decoration: underline;
+  }
+
+  .archive-title {
+    font-family: var(--font-display, inherit);
+    font-size: clamp(2rem, 3.4vw, 2.75rem);
+    line-height: 1.15;
+    margin: 0;
+  }
+
+  .archive-total {
+    margin: 0;
+    font-size: 1.05rem;
+    opacity: 0.78;
+    white-space: nowrap;
+  }
+
+  .archive-layout {
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 3rem;
+    align-items: start;
+  }
+
+  .archive-sidebar-sticky {
+    position: sticky;
+    top: 2rem;
+  }
+
+  .archive-sidebar-heading {
+    margin: 0 0 0.85rem;
+    font-size: 0.84rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.65;
+  }
+
+  .archive-months-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    border-left: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.25));
+  }
+
+  .archive-month-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.85rem 0.55rem 1.05rem;
+    margin-left: -1px;
+    border-left: 2px solid transparent;
+    text-decoration: none;
+    color: inherit;
+    font-size: 1.06rem;
+    opacity: 0.75;
+    transition:
+      opacity 0.15s ease,
+      border-color 0.15s ease,
+      background-color 0.15s ease;
+  }
+
+  .archive-month-link:hover,
+  .archive-month-link:focus-visible,
+  .archive-month-link.is-active {
+    opacity: 1;
+    border-left-color: var(--border-strong, currentColor);
+    background-color: rgba(128, 128, 128, 0.06);
+    font-weight: 600;
+    outline: none;
+  }
+
+  .archive-month-count {
+    font-size: 0.92rem;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.68;
+  }
+
+  .archive-feed {
+    display: flex;
+    flex-direction: column;
+    gap: 2.75rem;
+    min-width: 0;
+  }
+
+  .archive-month-section {
+    scroll-margin-top: 2rem;
+  }
+
+  .archive-month-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-bottom: 0.65rem;
+    border-bottom: 1px solid var(--border-strong, currentColor);
+  }
+
+  .archive-month-title {
+    font-family: var(--font-display, inherit);
+    font-size: 1.65rem;
+    margin: 0;
+  }
+
+  .archive-month-badge {
+    font-size: 0.96rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.62;
+  }
+
+  .archive-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .archive-item {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 1.35rem;
+    padding: 1.2rem 0;
+    border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.18));
+    align-items: baseline;
+  }
+
+  .archive-item:last-child {
+    border-bottom: none;
+  }
+
+  .archive-item-date {
+    font-size: 0.98rem;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.66;
+  }
+
+  .archive-item-content {
+    min-width: 0;
+  }
+
+  .archive-item-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.35rem;
+    font-size: 0.92rem;
+    opacity: 0.76;
+  }
+
+  .archive-item-rubric {
+    text-decoration: none;
+    color: inherit;
+    font-weight: 600;
+  }
+
+  .archive-item-rubric:hover {
+    text-decoration: underline;
+  }
+
+  .archive-item-author-link {
+    text-decoration: none;
+    color: inherit;
+    border-bottom: 1px solid transparent;
+    transition:
+      border-color 0.15s ease,
+      opacity 0.15s ease;
+  }
+
+  .archive-item-author-link:hover,
+  .archive-item-author-link:focus-visible {
+    border-bottom-color: currentColor;
+    outline: none;
+  }
+
+  .archive-item-title {
+    display: inline-block;
+    font-family: var(--font-display, inherit);
+    font-size: 1.28rem;
+    font-weight: 600;
+    line-height: 1.35;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .archive-item-title:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .archive-item-subtitle {
+    margin: 0.4rem 0 0;
+    font-size: 1.04rem;
+    line-height: 1.52;
+    opacity: 0.8;
+  }
+
+  @media (max-width: 860px) {
+    .archive-layout {
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+    }
+
+    .archive-sidebar-sticky {
+      position: static;
+    }
+
+    .archive-months-list {
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      border-left: none;
+    }
+
+    .archive-month-link {
+      margin-left: 0;
+      padding: 0.4rem 0.75rem;
+      border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.35));
+      border-radius: 999px;
+      font-size: 0.95rem;
+    }
+
+    .archive-month-link:hover,
+    .archive-month-link:focus-visible,
+    .archive-month-link.is-active {
+      border-color: var(--border-strong, currentColor);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .archive-header {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .archive-item {
+      grid-template-columns: 1fr;
+      gap: 0.3rem;
+    }
+  }
+</style>

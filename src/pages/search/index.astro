@@ -1,0 +1,8 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const legacyQuery = (Astro.url.searchParams.get('q') || '').trim().replace(/\s+/g, ' ');
+const path = legacyQuery ? `search/${encodeURIComponent(legacyQuery)}` : 'search';
+---
+
+<LocaleRedirect path={path} />

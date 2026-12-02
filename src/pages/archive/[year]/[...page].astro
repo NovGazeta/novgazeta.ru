@@ -1,0 +1,15 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const year = Astro.params.year;
+const page = Astro.params.page;
+const parts: string[] = [];
+if (year) parts.push(String(year));
+if (page) {
+  const pageSeg = Array.isArray(page) ? page.join('/') : String(page);
+  if (pageSeg) parts.push(...pageSeg.split('/').filter(Boolean));
+}
+const path = parts.length ? `archive/${parts.join('/')}` : 'archive';
+---
+
+<LocaleRedirect path={path} />

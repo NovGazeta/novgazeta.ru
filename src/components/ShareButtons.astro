@@ -1,0 +1,195 @@
+---
+import { getDefaultLocale, getLocaleConfig } from '@/lib/i18n';
+
+interface Props {
+  title: string;
+  url: string;
+  discussHref?: string;
+}
+
+const { title, url, discussHref = '' } = Astro.props;
+const ui = getLocaleConfig(getDefaultLocale()).ui;
+
+const telegramHref = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`;
+const vkHref = `https://vk.com/share.php?url=${encodeURIComponent(url)}&title=${encodeURIComponent(title)}`;
+const xHref = `https://x.com/intent/post?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`;
+---
+
+<div class="share" data-share>
+  <div class="share__label" data-i18n="share.label">
+    {ui['share.label']}
+  </div>
+  <ul class="share__list">
+    <li>
+      <a
+        class="share__link"
+        href={telegramHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-i18n="share.telegram"
+      >
+        {ui['share.telegram']}
+      </a>
+    </li>
+    <li>
+      <a
+        class="share__link"
+        href={vkHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-i18n="share.vk"
+      >
+        {ui['share.vk']}
+      </a>
+    </li>
+    <li>
+      <a
+        class="share__link"
+        href={xHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-i18n="share.x"
+      >
+        {ui['share.x']}
+      </a>
+    </li>
+    <li>
+      <button
+        type="button"
+        class="share__link share__link--button"
+        data-share-copy
+        data-share-url={url}
+        data-i18n="share.copy"
+      >
+        {ui['share.copy']}
+      </button>
+    </li>
+    {discussHref ? (
+      <li>
+        <a
+          class="share__link"
+          href={discussHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-i18n="share.discuss"
+        >
+          {ui['share.discuss']}
+        </a>
+      </li>
+    ) : null}
+  </ul>
+  <p class="share__status" data-share-status hidden aria-live="polite" data-i18n="share.copied">
+    {ui['share.copied']}
+  </p>
+</div>
+
+<script>
+  function bindShare(root: ParentNode = document) {
+    root.querySelectorAll<HTMLElement>('[data-share]').forEach((block) => {
+      if (block.dataset.bound === '1') return;
+      block.dataset.bound = '1';
+
+      const button = block.querySelector<HTMLButtonElement>('[data-share-copy]');
+      const status = block.querySelector<HTMLElement>('[data-share-status]');
+      if (!button) return;
+
+      let hideTimeoutId = 0;
+
+      button.addEventListener('click', async () => {
+        const shareUrl = button.dataset.shareUrl || window.location.href;
+        let copied: boolean;
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+
+        if (status) {
+          window.clearTimeout(hideTimeoutId);
+          const locale = document.documentElement.dataset.locale || 'en';
+          const copiedLabel =
+            window.__ASTRONEWS_I18N__?.locales?.[locale]?.ui?.['share.copied'] || 'Link copied';
+          status.textContent = copied ? copiedLabel : shareUrl;
+          status.hidden = false;
+          hideTimeoutId = window.setTimeout(
+            () => {
+              status.hidden = true;
+              status.textContent = copiedLabel;
+            },
+            copied ? 2000 : 4000
+          );
+        }
+      });
+    });
+  }
+
+  bindShare();
+  document.addEventListener('astro:page-load', () => bindShare());
+</script>
+
+<style>
+  .share {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .share__label {
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+  }
+
+  .share__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .share__link {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 0.35rem 0.7rem;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .share__link:hover {
+    color: var(--accent);
+    border-color: var(--border-strong);
+  }
+
+  .share__link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .share__link--button {
+    appearance: none;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .share__status {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    color: var(--accent);
+  }
+</style>

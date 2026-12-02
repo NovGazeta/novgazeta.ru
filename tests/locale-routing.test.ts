@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  resolveLocaleRouting,
+  shouldSkipLocaleRouting,
+  stripKnownLocalePrefix,
+} from '../src/lib/localeRouting.ts';
+
+describe('localeRouting (single-locale preset)', () => {
+  it('skips static assets and site metadata', () => {
+    assert.equal(shouldSkipLocaleRouting('/robots.txt'), true);
+    assert.equal(shouldSkipLocaleRouting('/sitemap.xml'), true);
+    assert.equal(shouldSkipLocaleRouting('/i18n-runtime.js'), true);
+    assert.equal(shouldSkipLocaleRouting('/_astro/foo.js'), true);
+    assert.equal(shouldSkipLocaleRouting('/rss.xml'), false);
+    assert.equal(shouldSkipLocaleRouting('/archive'), false);
+  });
+
+  it('rewrites bare public paths to the sole locale', () => {
+    assert.deepEqual(resolveLocaleRouting('/'), { type: 'rewrite', location: '/ru' });
+    assert.deepEqual(resolveLocaleRouting('/archive'), {
+      type: 'rewrite',
+      location: '/ru/archive',
+    });
+    assert.deepEqual(resolveLocaleRouting('/search', '?q=1'), {
+      type: 'rewrite',
+      location: '/ru/search?q=1',
+    });
+    assert.deepEqual(resolveLocaleRouting('/rss.xml'), {
+      type: 'rewrite',
+      location: '/ru/rss.xml',
+    });
+  });
+
+  it('redirects default-locale prefixed paths to the public bare URL', () => {
+    assert.deepEqual(resolveLocaleRouting('/ru'), { type: 'redirect', location: '/' });
+    assert.deepEqual(resolveLocaleRouting('/ru/archive'), {
+      type: 'redirect',
+      location: '/archive',
+    });
+    assert.deepEqual(resolveLocaleRouting('/ru/articles/post-1', '?x=1'), {
+      type: 'redirect',
+      location: '/articles/post-1?x=1',
+    });
+  });
+
+  it('redirects legacy non-default locale prefixes instead of nesting under the sole locale', () => {
+    assert.equal(stripKnownLocalePrefix('/en/archive'), '/archive');
+    assert.equal(stripKnownLocalePrefix('/archive'), null);
+    assert.deepEqual(resolveLocaleRouting('/en'), { type: 'redirect', location: '/' });
+    assert.deepEqual(resolveLocaleRouting('/en/archive'), {
+      type: 'redirect',
+      location: '/archive',
+    });
+    assert.deepEqual(resolveLocaleRouting('/en/articles/post-1', '?x=1'), {
+      type: 'redirect',
+      location: '/articles/post-1?x=1',
+    });
+    // Must not become /ru/en/archive
+    assert.notDeepEqual(resolveLocaleRouting('/en/archive'), {
+      type: 'rewrite',
+      location: '/ru/en/archive',
+    });
+  });
+});

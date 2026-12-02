@@ -1,0 +1,237 @@
+---
+/**
+ * Overlay while Astro ClientRouter fetches the next page.
+ * Previous page stays visible underneath (translucent veil + progress).
+ */
+import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+
+interface Props {
+  locale?: LocaleCode;
+}
+
+const locale = Astro.props.locale ?? getDefaultLocale();
+const loadingLabel = getLocaleConfig(locale).ui['common.loading'] || 'Loading…';
+---
+
+<div
+  id="route-loader"
+  class="route-loader"
+  transition:persist="route-loader"
+  hidden
+  aria-hidden="true"
+  data-route-loader
+>
+  <div class="route-loader__bar" aria-hidden="true"></div>
+  <div class="route-loader__center" role="status" aria-live="polite">
+    <span class="route-loader__mark" aria-hidden="true">
+      <span class="route-loader__ring"></span>
+      <span class="route-loader__rule"></span>
+    </span>
+    <span class="route-loader__label" data-i18n="common.loading">{loadingLabel}</span>
+  </div>
+</div>
+
+<script is:inline>
+  (() => {
+    if (window.__astronewsRouteLoaderBound) return;
+    window.__astronewsRouteLoaderBound = true;
+
+    const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    function el() {
+      return document.querySelector('[data-route-loader]');
+    }
+
+    function show() {
+      const node = el();
+      if (!node) return;
+      node.hidden = false;
+      node.setAttribute('aria-hidden', 'false');
+      document.documentElement.classList.add('is-route-loading');
+    }
+
+    function hide() {
+      const node = el();
+      if (!node) return;
+      node.hidden = true;
+      node.setAttribute('aria-hidden', 'true');
+      document.documentElement.classList.remove('is-route-loading');
+    }
+
+    document.addEventListener('astro:before-preparation', (event) => {
+      // Skip loader for same-URL hash-only / cancelled navigations when possible.
+      if (REDUCED.matches) {
+        // Still show a minimal veil so the wait is acknowledged.
+      }
+      show();
+      // If preparation fails, ensure we clear the overlay.
+      const ev = /** @type {Event & { preloadResponse?: Promise<unknown> }} */ (event);
+      if (ev.preloadResponse && typeof ev.preloadResponse.finally === 'function') {
+        ev.preloadResponse.catch(() => hide());
+      }
+    });
+
+    document.addEventListener('astro:after-preparation', () => {
+      // Keep visible through swap — hide after new page settles.
+    });
+
+    document.addEventListener('astro:after-swap', () => {
+      // Persist node may already be in place; keep showing until page-load.
+    });
+
+    document.addEventListener('astro:page-load', () => {
+      // Small delay so the incoming paint isn't jarring on fast navigations.
+      requestAnimationFrame(() => hide());
+    });
+
+    // Safety: full reload / bfcache restore should never leave the veil up.
+    window.addEventListener('pageshow', () => hide());
+  })();
+</script>
+
+<style is:global>
+  /* Keep the outgoing page solid under the loader (no default VT fade flash). */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+
+  .route-loader {
+    position: fixed;
+    inset: 0;
+    z-index: 9990;
+    display: grid;
+    grid-template-rows: auto 1fr;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 0.22s ease,
+      visibility 0.22s ease;
+  }
+
+  .route-loader:not([hidden]) {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: all;
+    cursor: wait;
+  }
+
+  /* Veil: previous page remains readable underneath */
+  .route-loader::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: color-mix(in srgb, var(--bg-page) 42%, transparent);
+    backdrop-filter: blur(1.5px) saturate(0.92);
+    -webkit-backdrop-filter: blur(1.5px) saturate(0.92);
+  }
+
+  .route-loader__bar {
+    position: relative;
+    z-index: 1;
+    height: 2px;
+    width: 100%;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .route-loader__bar::after {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 38%;
+    background: var(--accent);
+    animation: route-loader-sheen 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .route-loader__center {
+    position: relative;
+    z-index: 1;
+    place-self: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 1.1rem 1.35rem 1rem;
+    background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+    border: 1px solid var(--border);
+    box-shadow: 0 12px 40px color-mix(in srgb, var(--text-primary) 10%, transparent);
+  }
+
+  .route-loader__mark {
+    position: relative;
+    width: 2.75rem;
+    height: 2.75rem;
+    display: grid;
+    place-items: center;
+  }
+
+  .route-loader__ring {
+    position: absolute;
+    inset: 0;
+    border: 1.5px solid color-mix(in srgb, var(--border-strong) 22%, transparent);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: route-loader-spin 0.85s linear infinite;
+  }
+
+  .route-loader__rule {
+    width: 0.9rem;
+    height: 1.15rem;
+    border-left: 1.5px solid var(--text-primary);
+    border-right: 1.5px solid var(--text-primary);
+    opacity: 0.85;
+  }
+
+  .route-loader__label {
+    font-family: var(--font-sans);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
+  }
+
+  html.is-route-loading {
+    cursor: wait;
+  }
+
+  @keyframes route-loader-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @keyframes route-loader-sheen {
+    0% {
+      transform: translateX(-120%);
+    }
+    100% {
+      transform: translateX(320%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .route-loader {
+      transition: none;
+    }
+
+    .route-loader__bar::after,
+    .route-loader__ring {
+      animation: none;
+    }
+
+    .route-loader__bar::after {
+      width: 100%;
+      transform: none;
+      opacity: 0.85;
+    }
+
+    .route-loader__ring {
+      border-top-color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    }
+  }
+</style>

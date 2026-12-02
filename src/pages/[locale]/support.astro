@@ -1,0 +1,96 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import StaticPageShell from '@/components/StaticPageShell.astro';
+import {
+  fillTemplate,
+  getStaticPageContent,
+  parseLocaleParam,
+  renderStaticRichText,
+} from '@/lib/localizedPages';
+import {
+  formatPageTitle,
+  getDonateUrl,
+  getEditorialEmail,
+  getNewsletterUrl,
+  getSiteName,
+  getTelegramUrl,
+  localeHref,
+} from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const page = getStaticPageContent(locale, 'support');
+const telegramUrl = getTelegramUrl();
+const donateUrl = getDonateUrl();
+const newsletterUrl = getNewsletterUrl();
+const editorialEmail = getEditorialEmail();
+const siteName = getSiteName(locale);
+const ctaLabel = locale === 'ru' ? 'Перейти к поддержке ↗' : 'Go to support ↗';
+
+const ctx = {
+  locale,
+  siteName,
+  telegramUrl,
+  donateUrl,
+  newsletterUrl,
+  editorialEmail,
+};
+
+const title = fillTemplate(page.title, { siteName });
+const description = fillTemplate(page.description, { siteName });
+const heading = fillTemplate(page.heading, { siteName });
+const lead = fillTemplate(page.lead, { siteName });
+
+const sections = page.sections.map((section) => ({
+  heading: section.heading,
+  paragraphs: (section.paragraphs ?? [])
+    .map((paragraph) => renderStaticRichText(paragraph, ctx).trim())
+    .filter(Boolean),
+  bullets: (section.bullets ?? [])
+    .map((item) => renderStaticRichText(item, ctx).trim())
+    .filter(Boolean),
+}));
+---
+
+<BaseLayout
+  title={formatPageTitle(locale, title)}
+  description={description}
+  locale={locale}
+  canonicalUrl={localeHref(locale, 'support')}
+>
+  <script is:inline define:vars={{ locale }}>
+    try {
+      localStorage.setItem('astronews-locale', locale);
+    } catch {
+      /* ignore quota / private mode */
+    }
+  </script>
+
+  <StaticPageShell kicker={page.kicker} heading={heading} lead={lead}>
+    {sections.map((section, index) => (
+      <>
+        <h2>{section.heading}</h2>
+        {section.paragraphs.map((html) => (
+          <p set:html={html} />
+        ))}
+        {index === 0 && donateUrl ? (
+          <p class="static-page__cta-wrap">
+            <a class="static-page__cta" href={donateUrl} target="_blank" rel="noopener noreferrer">
+              {ctaLabel}
+            </a>
+          </p>
+        ) : null}
+        {section.bullets.length > 0 ? (
+          <ul>
+            {section.bullets.map((html) => (
+              <li set:html={html} />
+            ))}
+          </ul>
+        ) : null}
+      </>
+    ))}
+  </StaticPageShell>
+</BaseLayout>

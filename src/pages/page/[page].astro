@@ -1,0 +1,8 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const pageNum = Number(Astro.params.page);
+const path = Number.isInteger(pageNum) && pageNum > 1 ? `page/${pageNum}` : '';
+---
+
+<LocaleRedirect path={path} />

@@ -1,0 +1,216 @@
+/* Archive print: article text and cover, no screen chrome */
+
+.print-only {
+  display: none !important;
+}
+
+@media print {
+  @page {
+    margin: 1.6cm 1.4cm;
+  }
+
+  :root,
+  [data-theme='dark'] {
+    --bg-page: #ffffff;
+    --bg-surface: #ffffff;
+    --text-primary: #000000;
+    --text-secondary: #333333;
+    --border: #999999;
+    --border-strong: #000000;
+    --accent: #000000;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+    color: #000 !important;
+    font-size: 11pt;
+    line-height: 1.45;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .no-print,
+  .skip-link,
+  .breaking-banner,
+  .astronews-top,
+  .astronews-nav,
+  .mobile-nav-bar,
+  .burger-button,
+  .newspaper-footer,
+  .back-to-top,
+  .community,
+  .share,
+  .bookmark-btn,
+  .pagination,
+  .theme-toggle,
+  .lang-switch,
+  .search-form,
+  .search-panel,
+  .popular-tags,
+  .related,
+  .search-empty {
+    display: none !important;
+  }
+
+  .container,
+  main.container {
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+  }
+
+  .astronews {
+    border-bottom: 2pt solid #000;
+    margin-bottom: 1rem;
+    padding: 0 0 0.5rem;
+  }
+
+  .astronews-title {
+    font-size: 22pt;
+    margin: 0.35rem 0;
+  }
+
+  .astronews-title a {
+    color: #000 !important;
+    text-decoration: none;
+  }
+
+  a {
+    color: #000 !important;
+    text-decoration: underline;
+    text-underline-offset: 1pt;
+  }
+
+  /* External links — append URL for archive citation */
+  .article-view__content a[href^='http']::after,
+  .article-view__source-link::after {
+    content: ' (' attr(href) ')';
+    font-family: var(--font-sans);
+    font-size: 8pt;
+    word-break: break-all;
+    text-decoration: none;
+  }
+
+  img {
+    max-width: 100% !important;
+    height: auto !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  figure,
+  .article-toc,
+  .author-box,
+  .article-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  h2,
+  h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .article-view {
+    max-width: none;
+  }
+
+  .article-view__title {
+    font-size: 18pt;
+    line-height: 1.2;
+  }
+
+  .article-view__subtitle {
+    font-size: 12pt;
+    color: #333 !important;
+  }
+
+  .article-view__meta,
+  .article-view__byline,
+  .article-view__reading {
+    color: #333 !important;
+    font-size: 9pt;
+  }
+
+  .article-view__breaking {
+    background: #000 !important;
+    color: #fff !important;
+  }
+
+  .article-view__cover {
+    border: 1pt solid #000;
+    margin-bottom: 1rem;
+  }
+
+  .article-view__content {
+    font-size: 11pt;
+    line-height: 1.5;
+  }
+
+  .article-toc {
+    border: 1pt solid #000;
+    background: transparent !important;
+    margin-bottom: 1rem;
+  }
+
+  .article-view__footer {
+    border-top: 1.5pt solid #000;
+    margin-top: 1.25rem;
+    padding-top: 0.75rem;
+  }
+
+  .author-box {
+    background: transparent !important;
+    border: 1pt solid #999;
+  }
+
+  .back-link {
+    display: none !important;
+  }
+
+  .print-source {
+    margin-top: 1.25rem;
+    padding-top: 0.65rem;
+    border-top: 0.5pt solid #999;
+    font-family: var(--font-sans);
+    font-size: 8.5pt;
+    color: #333 !important;
+    line-height: 1.4;
+    word-break: break-all;
+  }
+
+  .print-source__label {
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .home-grid,
+  .search-articles__grid {
+    display: block !important;
+  }
+
+  .article-card {
+    border-bottom: 0.5pt solid #999;
+    margin-bottom: 0.75rem;
+    padding-bottom: 0.75rem;
+  }
+
+  .article-card--featured {
+    grid-column: auto;
+    display: block;
+    border-bottom: 1.5pt solid #000;
+  }
+}

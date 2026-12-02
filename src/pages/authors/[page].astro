@@ -1,0 +1,8 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const page = Astro.params.page;
+const path = page && page !== '1' ? `authors/${page}` : 'authors';
+---
+
+<LocaleRedirect path={path} />

@@ -1,0 +1,114 @@
+---
+import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+import { searchHref } from '@/lib/site';
+
+interface Props {
+  locale?: LocaleCode;
+  query?: string;
+  autofocus?: boolean;
+  id?: string;
+}
+
+const { locale: localeProp, query = '', autofocus = false, id = 'site-search-q' } = Astro.props;
+const locale = localeProp ?? getDefaultLocale();
+const ui = getLocaleConfig(locale).ui;
+const action = searchHref(locale);
+---
+
+<form
+  action={action}
+  method="get"
+  role="search"
+  class="search-panel"
+  data-search-form
+  data-search-locale={locale}
+>
+  <label for={id} class="search-panel__label" data-i18n="search.label">
+    {ui['search.label']}
+  </label>
+  <div class="search-panel__row">
+    <input
+      id={id}
+      type="search"
+      name="q"
+      value={query}
+      placeholder={ui['search.placeholder']}
+      aria-label={ui['search.label']}
+      class="search-panel__input"
+      data-search-input
+      data-i18n-attr="placeholder:search.placeholder;aria-label:search.label"
+      autofocus={autofocus || undefined}
+    />
+    <button type="submit" class="search-panel__button" data-i18n="search.submit">
+      {ui['search.submit']}
+    </button>
+  </div>
+</form>
+
+<style>
+  .search-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+    margin-bottom: 1.5rem;
+    padding: 1rem 1.1rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .search-panel__label {
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+  }
+
+  .search-panel__row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .search-panel__input {
+    flex: 1 1 14rem;
+    min-width: 0;
+    height: 2.4rem;
+    padding: 0 0.75rem;
+    background: var(--bg-page);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+  }
+
+  .search-panel__input:focus {
+    outline: none;
+    border-color: var(--border-strong);
+  }
+
+  .search-panel__button {
+    height: 2.4rem;
+    padding: 0 1rem;
+    background: var(--text-primary);
+    color: var(--bg-page);
+    border: 1px solid var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+
+  .search-panel__button:hover {
+    opacity: 0.88;
+  }
+
+  .search-panel__button:focus-visible,
+  .search-panel__input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+</style>

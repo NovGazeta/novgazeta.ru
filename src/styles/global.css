@@ -1,0 +1,206 @@
+:root {
+  --bg-page: #faf9f5;
+  --bg-surface: #f2f0e8;
+  --text-primary: #141413;
+  --text-secondary: #52514e;
+  --border: #d6d3c9;
+  --border-strong: #141413;
+  --accent: #9e2a2b;
+  --font-serif: 'Lora', 'Georgia', serif;
+  --font-display: 'Playfair Display', 'Times New Roman', serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+[data-theme='dark'] {
+  --bg-page: #121211;
+  --bg-surface: #1b1b19;
+  --text-primary: #eceae4;
+  --text-secondary: #9c9a92;
+  --border: #2e2e2b;
+  --border-strong: #eceae4;
+  --accent: #e05a5b;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-page);
+  color: var(--text-primary);
+  font-family: var(--font-serif);
+  line-height: 1.65;
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.container {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -100px;
+  z-index: 1000;
+  padding: 0.55rem 0.9rem;
+  background: var(--text-primary);
+  color: var(--bg-page);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  text-decoration: none;
+  border-radius: 0;
+}
+
+.skip-link:focus {
+  top: 1rem;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.page-heading {
+  font-family: var(--font-display);
+  font-size: clamp(1.6rem, 3vw, 2.1rem);
+  font-weight: 900;
+  line-height: 1.15;
+  margin: 0 0 1.5rem;
+}
+
+/* Newspaper masthead (Astronews) */
+.astronews {
+  border-bottom: 3px double var(--border-strong);
+  padding: 1.25rem 0 0.75rem;
+  margin-bottom: 2rem;
+}
+
+.astronews-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.6rem;
+}
+
+.astronews-title {
+  font-family: var(--font-display);
+  font-size: clamp(2.4rem, 5vw, 4rem);
+  font-weight: 900;
+  text-align: center;
+  letter-spacing: -0.02em;
+  margin: 0.6rem 0;
+  line-height: 1;
+}
+
+.astronews-title a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.astronews-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 1rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+}
+
+.nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1.5rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.nav-links a {
+  color: var(--text-primary);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.nav-links a:hover {
+  color: var(--accent);
+}
+
+/* Mobile layout */
+@media (max-width: 768px) {
+  .container {
+    padding: 0 0.875rem;
+  }
+
+  .astronews {
+    padding: 0.9rem 0 0.65rem;
+    margin-bottom: 1.5rem;
+  }
+
+  .astronews-top {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-size: 0.72rem;
+    padding-bottom: 0.5rem;
+  }
+
+  .astronews-title {
+    margin: 0.5rem 0;
+    line-height: 1.05;
+  }
+
+  .astronews-nav {
+    padding-top: 0.6rem;
+    gap: 0.5rem;
+  }
+
+  .nav-links {
+    gap: 0.5rem 0.9rem;
+    font-size: 0.8rem;
+  }
+
+  body {
+    font-size: 0.96rem;
+    line-height: 1.6;
+  }
+}
+
+@media (max-width: 480px) {
+  .astronews-top {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.45rem;
+  }
+
+  .astronews-top__right {
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .nav-links {
+    gap: 0.4rem 0.75rem;
+    font-size: 0.76rem;
+  }
+}

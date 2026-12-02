@@ -1,0 +1,125 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { getDataProvider } from '@/lib/db';
+import { formatUiPlural, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { formatPageTitle, localeHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const provider = getDataProvider();
+const years = await provider.getArchiveYears(locale);
+const totalArticles = years.reduce((sum, item) => sum + item.count, 0);
+const ui = getLocaleConfig(locale).ui;
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, ui['archive.pageTitle'])}
+  description={ui['archive.pageDescription']}
+>
+  <header class="archive-header">
+    <h1 class="archive-header__title" data-i18n="archive.heading">
+      {ui['archive.heading']}
+    </h1>
+    <p class="archive-header__summary">
+      <span data-i18n="archive.totalPrefix">{ui['archive.totalPrefix']}</span>{' '}
+      <strong data-i18n-plural="archive.publications" data-count={totalArticles}>
+        {formatUiPlural(locale, 'archive.publications', totalArticles)}
+      </strong>{' '}
+      <span data-i18n="archive.across">{ui['archive.across']}</span>{' '}
+      <span data-i18n-plural="archive.years" data-count={years.length}>
+        {formatUiPlural(locale, 'archive.years', years.length)}
+      </span>
+      .
+    </p>
+  </header>
+
+  {years.length === 0 ? (
+    <p data-i18n="archive.empty">{ui['archive.empty']}</p>
+  ) : (
+    <div class="years-grid">
+      {years.map(({ year, count }) => (
+        <a href={localeHref(locale, 'archive', year)} class="year-card">
+          <span class="year-card__year">{year}</span>
+          <span class="year-card__count" data-i18n-plural="archive.publications" data-count={count}>
+            {formatUiPlural(locale, 'archive.publications', count)}
+          </span>
+          <span class="year-card__cta" data-i18n="archive.openYear">
+            {ui['archive.openYear']}
+          </span>
+        </a>
+      ))}
+    </div>
+  )}
+</BaseLayout>
+
+<style>
+  .archive-header {
+    padding-bottom: 1rem;
+    margin-bottom: 2rem;
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .archive-header__title {
+    margin: 0 0 0.4rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.8rem, 3.5vw, 2.5rem);
+  }
+
+  .archive-header__summary {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.92rem;
+    color: var(--text-secondary);
+  }
+
+  .years-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 1.25rem;
+  }
+
+  .year-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 1.35rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    text-decoration: none;
+    transition:
+      border-color 0.2s ease,
+      transform 0.2s ease;
+  }
+
+  .year-card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-2px);
+  }
+
+  .year-card__year {
+    font-family: var(--font-display);
+    font-size: 2rem;
+    font-weight: 900;
+    line-height: 1.1;
+  }
+
+  .year-card__count {
+    font-family: var(--font-sans);
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+  }
+
+  .year-card__cta {
+    margin-top: 0.5rem;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+</style>

@@ -1,0 +1,22 @@
+---
+interface Props {
+  src: string;
+  alt: string;
+  /** Intrinsic pixel size; should match CSS display size. */
+  size?: number;
+  class?: string;
+  loading?: 'lazy' | 'eager';
+}
+
+const { src, alt, size = 68, class: className, loading = 'lazy' } = Astro.props;
+---
+
+<img
+  src={src}
+  alt={alt}
+  width={size}
+  height={size}
+  class={className}
+  loading={loading}
+  decoding="async"
+/>

@@ -1,0 +1,109 @@
+---
+interface Props {
+  kicker: string;
+  heading: string;
+  lead: string;
+}
+
+const { kicker, heading, lead } = Astro.props;
+---
+
+<article class="static-page">
+  <header class="static-page__header">
+    <div class="static-page__kicker">{kicker}</div>
+    <h1 class="static-page__title">{heading}</h1>
+    <p class="static-page__lead">{lead}</p>
+  </header>
+  <section class="static-page__body">
+    <slot />
+  </section>
+</article>
+
+<style>
+  .static-page {
+    max-width: 760px;
+    margin: 0 auto;
+  }
+
+  .static-page__header {
+    padding-bottom: 1.5rem;
+    margin-bottom: 2rem;
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .static-page__kicker {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    margin-bottom: 0.5rem;
+  }
+
+  .static-page__title {
+    margin: 0 0 0.85rem;
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 4vw, 2.85rem);
+    line-height: 1.15;
+  }
+
+  .static-page__lead {
+    margin: 0;
+    font-size: 1.15rem;
+    line-height: 1.55;
+    color: var(--text-secondary);
+  }
+
+  .static-page__body {
+    font-size: 1.05rem;
+    line-height: 1.72;
+  }
+
+  .static-page__body :global(h2) {
+    font-family: var(--font-display);
+    font-size: 1.45rem;
+    margin: 2rem 0 0.75rem;
+  }
+
+  .static-page__body :global(ul) {
+    margin: 0.5rem 0 0;
+    padding-left: 1.25rem;
+  }
+
+  .static-page__body :global(li) {
+    margin-bottom: 0.4rem;
+  }
+
+  .static-page__body :global(a) {
+    color: var(--accent);
+    text-underline-offset: 2px;
+  }
+
+  .static-page__body :global(.static-page__cta-wrap) {
+    margin: 1.25rem 0 0;
+  }
+
+  .static-page__body :global(.static-page__cta) {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.65rem 1.1rem;
+    background: var(--text-primary);
+    color: var(--bg-page) !important;
+    text-decoration: none !important;
+    font-family: var(--font-sans);
+    font-size: 0.88rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+
+  .static-page__body :global(.static-page__cta:hover) {
+    opacity: 0.9;
+  }
+
+  .static-page__body :global(.static-page__cta:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+</style>

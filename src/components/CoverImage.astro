@@ -1,0 +1,42 @@
+---
+import { Image } from 'astro:assets';
+
+interface Props {
+  src: string;
+  alt: string;
+  width?: number;
+  height?: number;
+  class?: string;
+  /** Above-the-fold / LCP image — maps to Astro Image `priority`. */
+  priority?: boolean;
+  sizes?: string;
+}
+
+const {
+  src,
+  alt,
+  width = 960,
+  height = 600,
+  class: className,
+  priority = false,
+  sizes = '(max-width: 640px) 100vw, (max-width: 960px) 50vw, 33vw',
+} = Astro.props;
+
+/**
+ * Cover URLs are dynamic strings (R2 HTTPS or `/public` paths), not ESM imports.
+ * Astro `Image` optimizes authorized remote URLs (see `image.domains` / `remotePatterns`)
+ * and still sets width/height for public/ paths to avoid CLS.
+ * Do NOT invert to plain `<img>` for HTTPS — that would skip Vercel/Astro optimization.
+ */
+---
+
+<Image
+  src={src}
+  alt={alt}
+  width={width}
+  height={height}
+  sizes={sizes}
+  widths={[480, 768, 960, 1200]}
+  priority={priority}
+  class={className}
+/>

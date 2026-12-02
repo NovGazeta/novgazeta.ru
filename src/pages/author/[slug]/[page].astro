@@ -1,0 +1,12 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const slug = Astro.params.slug;
+const page = Astro.params.page;
+let path = 'authors';
+if (slug) {
+  path = page && page !== '1' ? `author/${slug}/${page}` : `author/${slug}`;
+}
+---
+
+<LocaleRedirect path={path} />

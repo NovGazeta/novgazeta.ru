@@ -1,0 +1,154 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import ArticleCard from '@/components/ArticleCard.astro';
+import AuthorAvatar from '@/components/AuthorAvatar.astro';
+import Pagination from '@/components/Pagination.astro';
+import { getDataProvider } from '@/lib/db';
+import { fillUiTemplate, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { getAdjacentPageUrls } from '@/lib/pagination';
+import { formatPageTitle, localeHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const PAGE_SIZE = 12;
+const authorsIndex = localeHref(locale, 'authors');
+
+const { slug } = Astro.params;
+if (!slug) {
+  return Astro.redirect(authorsIndex);
+}
+
+const provider = getDataProvider();
+const data = await provider.getAuthorBySlugPaginated(slug, 1, PAGE_SIZE, locale);
+
+if (!data) {
+  Astro.locals.forcedLocale = locale;
+  return Astro.rewrite('/404');
+}
+
+const ui = getLocaleConfig(locale).ui;
+const authorBase = localeHref(locale, 'author', slug);
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, data.author.name, ui['authors.breadcrumb'])}
+  description={
+    data.author.bio ||
+    fillUiTemplate(locale, 'authors.fallbackDescription', { name: data.author.name })
+  }
+  image={data.author.avatar}
+  {...getAdjacentPageUrls(data.result.page, data.result.totalPages, authorBase, authorBase)}
+>
+  <section class="author-profile">
+    {data.author.avatar && (
+      <AuthorAvatar
+        src={data.author.avatar}
+        alt={data.author.name}
+        size={96}
+        class="author-profile__avatar"
+        loading="eager"
+      />
+    )}
+
+    <div class="author-profile__info">
+      {data.author.role && <div class="author-profile__role">{data.author.role}</div>}
+      <h1 class="author-profile__name">{data.author.name}</h1>
+      {data.author.bio && <p class="author-profile__bio">{data.author.bio}</p>}
+      <div class="author-profile__meta">
+        <span data-i18n="authors.publishedLabel">{ui['authors.publishedLabel']}</span>{' '}
+        <strong>{data.result.total}</strong>
+      </div>
+    </div>
+  </section>
+
+  <section
+    class="author-articles"
+    aria-label={ui['authors.articlesAria']}
+    data-i18n-attr="aria-label:authors.articlesAria"
+  >
+    <h2 class="author-articles__heading" data-i18n="authors.articlesHeading">
+      {ui['authors.articlesHeading']}
+    </h2>
+    <div class="author-articles__grid">
+      {data.result.items.map((article) => (
+        <ArticleCard article={article} />
+      ))}
+    </div>
+
+    <Pagination
+      currentPage={data.result.page}
+      totalPages={data.result.totalPages}
+      baseUrl={authorBase}
+      firstPageUrl={authorBase}
+    />
+  </section>
+</BaseLayout>
+
+<style>
+  .author-profile {
+    display: flex;
+    gap: 1.5rem;
+    align-items: flex-start;
+    padding: 1.5rem;
+    margin-bottom: 2.25rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .author-profile__avatar {
+    width: 96px;
+    height: 96px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .author-profile__role {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--accent);
+    font-weight: 700;
+    margin-bottom: 0.3rem;
+  }
+
+  .author-profile__name {
+    margin: 0 0 0.6rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.6rem, 3.2vw, 2.25rem);
+  }
+
+  .author-profile__bio {
+    margin: 0 0 0.75rem;
+    font-size: 1rem;
+    line-height: 1.6;
+    color: var(--text-secondary);
+  }
+
+  .author-profile__meta {
+    font-family: var(--font-sans);
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+  }
+
+  .author-articles__heading {
+    margin: 0 0 1.25rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 2px solid var(--border-strong);
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+  }
+
+  .author-articles__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 1.5rem;
+  }
+</style>

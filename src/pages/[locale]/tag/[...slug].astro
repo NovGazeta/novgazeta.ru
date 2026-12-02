@@ -1,0 +1,140 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import ArticleCard from '@/components/ArticleCard.astro';
+import Pagination from '@/components/Pagination.astro';
+import { getDataProvider } from '@/lib/db';
+import { fillUiTemplate, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { getAdjacentPageUrls } from '@/lib/pagination';
+import { formatPageTitle, localeHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const PAGE_SIZE = 12;
+const rawSlug = Astro.params.slug;
+const segments = (Array.isArray(rawSlug) ? rawSlug.join('/') : rawSlug || '')
+  .split('/')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+if (segments.length === 0) {
+  return Astro.redirect(localeHref(locale, 'tags'));
+}
+
+let page = 1;
+const lastSegment = segments[segments.length - 1];
+if (/^\d+$/.test(lastSegment) && segments.length > 1) {
+  page = Math.max(1, Number(lastSegment));
+  segments.pop();
+}
+
+const tagSlug = segments.join('/');
+const provider = getDataProvider();
+const payload = await provider.getArticlesByTag(tagSlug, page, PAGE_SIZE, locale);
+
+if (!payload) {
+  Astro.locals.forcedLocale = locale;
+  return Astro.rewrite('/404');
+}
+
+const ui = getLocaleConfig(locale).ui;
+const tagBase = localeHref(locale, 'tag', payload.tag.slug);
+const pageOfLabel = fillUiTemplate(locale, 'common.pageOf', {
+  page: payload.result.page,
+  total: payload.result.totalPages,
+});
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(
+    locale,
+    fillUiTemplate(locale, 'tag.titleWithName', { name: payload.tag.name }),
+    payload.result.page > 1
+      ? fillUiTemplate(locale, 'common.page', { page: payload.result.page })
+      : undefined
+  )}
+  description={fillUiTemplate(locale, 'tag.descriptionWithName', {
+    name: payload.tag.name,
+  })}
+  canonicalUrl={tagBase}
+  noindex={payload.result.page > 1}
+  {...getAdjacentPageUrls(payload.result.page, payload.result.totalPages, tagBase, tagBase)}
+>
+  <header class="taxonomy-header">
+    <div class="taxonomy-header__kicker" data-i18n="tag.kicker">
+      {ui['tag.kicker']}
+    </div>
+    <h1 class="taxonomy-header__title">#{payload.tag.name}</h1>
+    <p class="taxonomy-header__meta">
+      <span data-i18n="common.articlesTotalLabel">{ui['common.articlesTotalLabel']}</span>{' '}
+      <strong>{payload.result.total}</strong>
+      {' · '}
+      <span
+        data-i18n-template="common.pageOf"
+        data-i18n-vars={JSON.stringify({
+          page: payload.result.page,
+          total: payload.result.totalPages,
+        })}
+      >
+        {pageOfLabel}
+      </span>
+    </p>
+  </header>
+
+  <section
+    class="taxonomy-grid"
+    aria-label={fillUiTemplate(locale, 'tag.gridAria', { name: payload.tag.name })}
+  >
+    {payload.result.items.map((article) => (
+      <ArticleCard article={article} />
+    ))}
+  </section>
+
+  <Pagination
+    currentPage={payload.result.page}
+    totalPages={payload.result.totalPages}
+    baseUrl={tagBase}
+    firstPageUrl={tagBase}
+  />
+</BaseLayout>
+
+<style>
+  .taxonomy-header {
+    padding-bottom: 1rem;
+    margin-bottom: 2rem;
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .taxonomy-header__kicker {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    margin-bottom: 0.35rem;
+  }
+
+  .taxonomy-header__title {
+    margin: 0 0 0.45rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.85rem, 3.8vw, 2.6rem);
+  }
+
+  .taxonomy-header__meta {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.88rem;
+    color: var(--text-secondary);
+  }
+
+  .taxonomy-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 1.75rem;
+  }
+</style>

@@ -1,0 +1,15 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const rawPhrase = Astro.params.phrase ?? '';
+let decodedPhrase: string;
+try {
+  decodedPhrase = decodeURIComponent(rawPhrase);
+} catch {
+  decodedPhrase = rawPhrase;
+}
+const query = decodedPhrase.trim().replace(/\s+/g, ' ');
+const path = query ? `search/${encodeURIComponent(query)}` : 'search';
+---
+
+<LocaleRedirect path={path} />

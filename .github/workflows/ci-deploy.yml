@@ -1,0 +1,84 @@
+name: CI & Deploy to Vercel
+
+on:
+  push:
+    branches:
+      - vercel
+  pull_request:
+    branches:
+      - vercel
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, Format, Check & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn
+
+      - name: Run ESLint
+        run: yarn lint
+
+      - name: Check formatting with Prettier
+        run: yarn format:check
+
+      - name: Run Astro check
+        run: yarn astro:check
+
+      - name: Run unit tests
+        run: yarn test
+        env:
+          # Isolate provider tests from local/prod secrets accidentally present in the runner
+          PUBLIC_MEDIA_BASE_URL: ''
+          PUBLIC_DATA_SOURCE: markdown
+
+  deploy:
+    name: Deploy to Vercel Production
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/vercel'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+      PUBLIC_DATA_SOURCE: ${{ vars.PUBLIC_DATA_SOURCE || 'markdown' }}
+      PUBLIC_MEDIA_BASE_URL: ${{ vars.PUBLIC_MEDIA_BASE_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'yarn'
+
+      - name: Install dependencies
+        run: yarn
+
+      - name: Install Vercel CLI
+        run: yarn add -G vercel@latest
+
+      - name: Pull Vercel environment information
+        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Build project artifacts
+        run: vercel build --prod --token="$VERCEL_TOKEN"
+
+      - name: Deploy prebuilt artifacts to Vercel
+        run: vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"

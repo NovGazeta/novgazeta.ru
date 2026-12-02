@@ -1,0 +1,523 @@
+---
+import LanguageSwitcher from './LanguageSwitcher.astro';
+import ThemeToggle from './ThemeToggle.astro';
+import { getBrandName, getTelegramUrl, homeHref, requestPublicPathname, searchHref } from '@/lib/site';
+import { localeCodes } from '@/config';
+import { getDefaultLocale, getLocaleConfig, isMultilingual, type LocaleCode } from '@/lib/i18n';
+
+interface Props {
+  locale?: LocaleCode;
+}
+
+const { locale: localeProp } = Astro.props;
+
+const rawParamPhrase = Astro.params.phrase ?? '';
+let decodedParamPhrase = '';
+if (rawParamPhrase) {
+  try {
+    decodedParamPhrase = decodeURIComponent(rawParamPhrase);
+  } catch {
+    decodedParamPhrase = rawParamPhrase;
+  }
+}
+
+const currentQuery = decodedParamPhrase || Astro.url.searchParams.get('q') || '';
+const pathname = requestPublicPathname(Astro.url, Astro.locals);
+const telegramUrl = getTelegramUrl();
+const locale = localeProp ?? getDefaultLocale();
+const cfg = getLocaleConfig(locale);
+const brandName = getBrandName(locale);
+
+function isActive(href: string, localePath?: string): boolean {
+  if (localePath === '') {
+    return (
+      pathname === '/' ||
+      localeCodes.some((code) => pathname === `/${code}` || pathname === `/${code}/`)
+    );
+  }
+  if (localePath) {
+    const nested =
+      localePath === 'authors'
+        ? 'author'
+        : localePath === 'rubrics'
+          ? 'rubric'
+          : localePath === 'tags'
+            ? 'tag'
+            : null;
+    const bare = `/${localePath}`;
+    if (pathname === bare || pathname.startsWith(`${bare}/`)) return true;
+    if (nested && (pathname === `/${nested}` || pathname.startsWith(`/${nested}/`))) {
+      return true;
+    }
+    return localeCodes.some((code) => {
+      const base = `/${code}/${localePath}`;
+      if (pathname === base || pathname.startsWith(`${base}/`)) return true;
+      if (nested && (pathname === `/${code}/${nested}` || pathname.startsWith(`/${code}/${nested}/`))) {
+        return true;
+      }
+      return false;
+    });
+  }
+  if (href === '/' || href === homeHref(locale)) {
+    return pathname === '/' || localeCodes.some((code) => pathname === `/${code}`);
+  }
+  if (href.endsWith('.xml')) return pathname === href;
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+---
+
+<header class="astronews" data-astronews>
+  <div class="container">
+    <div class="astronews-top">
+      <span class="astronews-top__tagline" data-i18n-tagline>
+        {cfg.tagline}
+      </span>
+
+      <div class="astronews-top__right">
+        <nav
+          class="astronews-channels"
+          aria-label={cfg.ui['header.quickLinks']}
+          data-i18n-attr="aria-label:header.quickLinks"
+        >
+          {telegramUrl ? (
+            <a href={telegramUrl} target="_blank" rel="noopener noreferrer">
+              Telegram
+            </a>
+          ) : null}
+          {cfg.navChannels.map((item) => (
+            <a
+              href={item.href}
+              class:list={{ 'is-active': isActive(item.href, item.localePath) }}
+              aria-current={isActive(item.href, item.localePath) ? 'page' : undefined}
+              data-i18n={item.labelKey}
+              data-locale-path={item.localePath}
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+        <form
+          action={searchHref(locale)}
+          method="get"
+          role="search"
+          class="search-form"
+          data-search-form
+          data-search-locale={locale}
+        >
+          <input
+            type="search"
+            name="q"
+            value={currentQuery}
+            placeholder={cfg.ui['header.searchPlaceholder']}
+            aria-label={cfg.ui['header.searchAria']}
+            class="search-form__input"
+            data-search-input
+            data-i18n-attr="placeholder:header.searchPlaceholder;aria-label:header.searchAria"
+          />
+          <button type="submit" class="search-form__button" data-i18n="header.find">
+            {cfg.ui['header.find']}
+          </button>
+        </form>
+        {isMultilingual() ? <LanguageSwitcher locale={locale} /> : null}
+        <ThemeToggle locale={locale} />
+      </div>
+    </div>
+
+    <div class="astronews-title">
+      <a href={homeHref(locale)} data-i18n-brand data-locale-home>
+        {brandName}
+      </a>
+    </div>
+
+    <div class="mobile-nav-bar">
+      <button
+        type="button"
+        class="burger-button"
+        data-burger-toggle
+        aria-expanded="false"
+        aria-controls="astronews-mobile-nav"
+        aria-label={cfg.ui['header.openMenu']}
+        data-i18n-attr="aria-label:header.openMenu"
+      >
+        <span class="burger-button__lines" aria-hidden="true">
+          <span></span>
+          <span></span>
+          <span></span>
+        </span>
+        <span class="burger-button__label" data-i18n="header.menu">
+          {cfg.ui['header.menu']}
+        </span>
+      </button>
+    </div>
+
+    <nav
+      id="astronews-mobile-nav"
+      class="astronews-nav"
+      data-mobile-nav
+      aria-label={cfg.ui['header.mainNav']}
+      data-i18n-attr="aria-label:header.mainNav"
+    >
+      <ul class="nav-links">
+        {cfg.navMain.map((item) => (
+          <li>
+            <a
+              href={item.href}
+              class:list={{ 'is-active': isActive(item.href, item.localePath) }}
+              aria-current={isActive(item.href, item.localePath) ? 'page' : undefined}
+              data-i18n={item.labelKey}
+              data-locale-path={item.localePath}
+            >
+              {item.label}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<script is:inline>
+  (() => {
+    if (window.__monographHeaderBound) return;
+    window.__monographHeaderBound = true;
+
+    function menuLabels() {
+      const locale = document.documentElement.dataset.locale || 'en';
+      const dict = window.__ASTRONEWS_I18N__?.locales?.[locale]?.ui || {};
+      return {
+        open: dict['header.openMenu'] || 'Open navigation menu',
+        close: dict['header.closeMenu'] || 'Close navigation menu',
+      };
+    }
+
+    function setMenuState(astronews, isOpen) {
+      const btn = astronews.querySelector('[data-burger-toggle]');
+      const nav = astronews.querySelector('[data-mobile-nav]');
+      if (!btn || !nav) return;
+
+      nav.classList.toggle('is-open', isOpen);
+      btn.setAttribute('aria-expanded', String(isOpen));
+      const labels = menuLabels();
+      btn.setAttribute('aria-label', isOpen ? labels.close : labels.open);
+    }
+
+    document.addEventListener('click', (event) => {
+      const toggle = event.target.closest('[data-burger-toggle]');
+      if (toggle) {
+        const astronews = toggle.closest('[data-astronews]');
+        if (!astronews) return;
+        const nav = astronews.querySelector('[data-mobile-nav]');
+        const nextOpen = !nav?.classList.contains('is-open');
+        setMenuState(astronews, nextOpen);
+        return;
+      }
+
+      const linkInNav = event.target.closest('[data-mobile-nav] a');
+      if (linkInNav) {
+        const astronews = linkInNav.closest('[data-astronews]');
+        if (astronews) setMenuState(astronews, false);
+        return;
+      }
+
+      document.querySelectorAll('[data-astronews]').forEach((astronews) => {
+        if (!astronews.contains(event.target)) {
+          setMenuState(astronews, false);
+        }
+      });
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      document.querySelectorAll('[data-astronews]').forEach((astronews) => {
+        setMenuState(astronews, false);
+      });
+    });
+
+    document.addEventListener('astro:after-swap', () => {
+      document.querySelectorAll('[data-astronews]').forEach((astronews) => {
+        setMenuState(astronews, false);
+      });
+    });
+  })();
+</script>
+
+<script>
+  import { navigate } from 'astro:transitions/client';
+
+  const g = window as Window & { __astronewsSearchNavBound?: boolean };
+  if (!g.__astronewsSearchNavBound) {
+    g.__astronewsSearchNavBound = true;
+
+    document.addEventListener('submit', (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const form = target.closest('[data-search-form]');
+      if (!(form instanceof HTMLFormElement)) return;
+
+      event.preventDefault();
+      const input = form.querySelector<HTMLInputElement>('[data-search-input]');
+      const raw = (input?.value || '').trim().replace(/\s+/g, ' ');
+      const locale =
+        form.getAttribute('data-search-locale') ||
+        document.documentElement.dataset.locale ||
+        'ru';
+      const prefixLocale =
+        Array.isArray(window.__ASTRONEWS_I18N__?.localeCodes) &&
+        window.__ASTRONEWS_I18N__.localeCodes.length > 1;
+      const usePrefix =
+        typeof window.__ASTRONEWS_I18N__?.prefixLocale === 'boolean'
+          ? window.__ASTRONEWS_I18N__.prefixLocale
+          : prefixLocale;
+      const base = usePrefix ? `/${locale}/search` : '/search';
+      navigate(raw ? `${base}/${encodeURIComponent(raw)}` : base);
+    });
+  }
+</script>
+
+<style>
+  .astronews-top__tagline {
+    flex-shrink: 0;
+  }
+
+  .astronews-channels {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.55rem 0.75rem;
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .astronews-channels a {
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .astronews-channels a:hover,
+  .astronews-channels a.is-active {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .astronews-top__right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 0.65rem 0.85rem;
+    margin-left: auto;
+  }
+
+  .mobile-nav-bar {
+    display: none;
+  }
+
+  .burger-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    width: 100%;
+    height: 2.25rem;
+    padding: 0 0.85rem;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition:
+      border-color 0.18s ease,
+      color 0.18s ease,
+      background-color 0.18s ease;
+  }
+
+  .burger-button:hover,
+  .burger-button[aria-expanded='true'] {
+    border-color: var(--border-strong);
+    color: var(--accent);
+  }
+
+  .burger-button__lines {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 1rem;
+    height: 0.72rem;
+  }
+
+  .burger-button__lines span {
+    display: block;
+    width: 100%;
+    height: 1.5px;
+    background: currentColor;
+    transition:
+      transform 0.2s ease,
+      opacity 0.2s ease;
+  }
+
+  .burger-button[aria-expanded='true'] .burger-button__lines span:nth-child(1) {
+    transform: translateY(0.28rem) rotate(45deg);
+  }
+
+  .burger-button[aria-expanded='true'] .burger-button__lines span:nth-child(2) {
+    opacity: 0;
+  }
+
+  .burger-button[aria-expanded='true'] .burger-button__lines span:nth-child(3) {
+    transform: translateY(-0.28rem) rotate(-45deg);
+  }
+
+  .astronews-nav {
+    justify-content: center;
+  }
+
+  .nav-links {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .nav-links a.is-active {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  .search-form {
+    display: flex;
+    align-items: stretch;
+    gap: 0.3rem;
+    height: 1.75rem;
+  }
+
+  .search-form__input {
+    height: 100%;
+    width: 11.5rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    padding: 0 0.5rem;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    line-height: 1;
+    transition:
+      width 0.2s ease,
+      border-color 0.18s ease;
+  }
+
+  .search-form__input:focus {
+    outline: none;
+    border-color: var(--border-strong);
+    width: 14rem;
+  }
+
+  .search-form__button {
+    height: 100%;
+    background: var(--text-primary);
+    color: var(--bg-page);
+    border: 1px solid var(--text-primary);
+    padding: 0 0.55rem;
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    line-height: 1;
+    cursor: pointer;
+    transition: opacity 0.18s ease;
+  }
+
+  .search-form__button:hover {
+    opacity: 0.88;
+  }
+
+  @media (max-width: 768px) {
+    .astronews-top {
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .mobile-nav-bar {
+      display: block;
+      border-top: 1px solid var(--border);
+      padding-top: 0.6rem;
+    }
+
+    .astronews-nav {
+      display: none;
+      border-top: 1px solid var(--border);
+      margin-top: 0.6rem;
+      padding: 0.75rem;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .astronews-nav.is-open {
+      display: flex;
+    }
+
+    .nav-links {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+      width: 100%;
+    }
+
+    .nav-links li {
+      border-bottom: 1px solid var(--border);
+    }
+
+    .nav-links li:last-child {
+      border-bottom: none;
+    }
+
+    .nav-links a {
+      display: block;
+      padding: 0.55rem 0.25rem;
+    }
+
+    .search-form__input {
+      width: 9rem;
+    }
+
+    .search-form__input:focus {
+      width: 11rem;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .astronews-top__right {
+      width: 100%;
+      margin-left: 0;
+      justify-content: flex-end;
+    }
+
+    .astronews-channels {
+      width: 100%;
+      justify-content: flex-end;
+    }
+
+    .search-form {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    .search-form__input,
+    .search-form__input:focus {
+      flex: 1 1 auto;
+      width: auto;
+      min-width: 0;
+    }
+
+    .search-form__button {
+      flex-shrink: 0;
+    }
+  }
+</style>

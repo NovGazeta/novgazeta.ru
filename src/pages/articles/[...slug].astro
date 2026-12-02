@@ -1,0 +1,38 @@
+---
+import { getDataProvider } from '@/lib/db';
+import { getDefaultLocale, usesLocalePrefix } from '@/lib/i18n';
+import { localeFromAcceptLanguage } from '@/lib/localizedPages';
+import { articleHref } from '@/lib/site';
+
+const rawSlug = Astro.params.slug;
+const slugPath = (Array.isArray(rawSlug) ? rawSlug.join('/') : rawSlug || '').replace(
+  /^\/+|\/+$/g,
+  ''
+);
+
+if (!slugPath) {
+  return Astro.redirect('/');
+}
+
+// Monolingual: middleware normally rewrites `/articles/…` → `/ru/articles/…`.
+// Fallback rewrite if this root route still runs.
+if (!usesLocalePrefix()) {
+  return Astro.rewrite(`/${getDefaultLocale()}/articles/${slugPath}`);
+}
+
+const preferredLocale =
+  localeFromAcceptLanguage(Astro.request.headers.get('accept-language')) || getDefaultLocale();
+
+const provider = getDataProvider();
+// Prefer the visitor's locale when the same slug exists in multiple languages;
+// fall back to any language so bare `/articles/slug` can still 301 to `/{lang}/articles/slug`.
+const article =
+  (await provider.getArticleBySlug(slugPath, preferredLocale)) ||
+  (await provider.getArticleBySlug(slugPath));
+
+if (article) {
+  return Astro.redirect(articleHref(article), 301);
+}
+
+return Astro.redirect(`/${preferredLocale}/articles/${slugPath}`, 301);
+---

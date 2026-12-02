@@ -1,0 +1,123 @@
+---
+import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+import { localeHref } from '@/lib/site';
+import type { TagWithCount } from '@/lib/types';
+
+interface Props {
+  tags: TagWithCount[];
+  locale?: LocaleCode;
+  limit?: number;
+  /** Footer placement: tighter spacing, no bottom rule. */
+  variant?: 'default' | 'footer';
+}
+
+const { tags, locale: localeProp, limit = 16, variant = 'default' } = Astro.props;
+const locale = localeProp ?? getDefaultLocale();
+const visible = tags.slice(0, limit);
+const ui = getLocaleConfig(locale).ui;
+const tagsHref = localeHref(locale, 'tags');
+---
+
+{visible.length > 0 && (
+  <nav
+    class:list={['popular-tags', variant === 'footer' && 'popular-tags--footer']}
+    aria-label={ui['tags.popularAria']}
+    data-i18n-attr="aria-label:tags.popularAria"
+  >
+    <div class="popular-tags__head">
+      <h2 class="popular-tags__title" data-i18n="tags.topics">
+        {ui['tags.topics']}
+      </h2>
+      <a href={tagsHref} class="popular-tags__all" data-i18n="tags.all" data-locale-path="tags">
+        {ui['tags.all']}
+      </a>
+    </div>
+    <ul class="popular-tags__list">
+      {visible.map((tag) => (
+        <li>
+          <a href={localeHref(locale, 'tag', tag.slug)} class="popular-tags__link">
+            <span>#{tag.name}</span>
+            <span class="popular-tags__count">{tag.count}</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </nav>
+)}
+
+<style>
+  .popular-tags {
+    margin: 0 0 1.75rem;
+    padding-bottom: 1.25rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .popular-tags--footer {
+    margin: 0 0 1.5rem;
+    padding: 0 0 1.5rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .popular-tags__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.7rem;
+  }
+
+  .popular-tags__title {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+  }
+
+  .popular-tags__all {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    color: var(--accent);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .popular-tags__all:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .popular-tags__list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .popular-tags__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.55rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+  }
+
+  .popular-tags__link:hover {
+    color: var(--accent);
+    border-color: var(--border-strong);
+  }
+
+  .popular-tags__count {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+  }
+</style>

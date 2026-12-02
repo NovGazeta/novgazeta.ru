@@ -1,0 +1,76 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import ArticleCard from '@/components/ArticleCard.astro';
+import Pagination from '@/components/Pagination.astro';
+import { getDataProvider } from '@/lib/db';
+import { getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { getAdjacentPageUrls } from '@/lib/pagination';
+import { orderHomeFeed } from '@/lib/related';
+import { formatPageTitle, homeHref, localeHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const PAGE_SIZE = 12;
+const provider = getDataProvider();
+const result = await provider.getLatestArticles(1, PAGE_SIZE, locale);
+const items = orderHomeFeed(result.items);
+const pageBase = localeHref(locale, 'page');
+const firstPageUrl = homeHref(locale);
+const { prevUrl, nextUrl } = getAdjacentPageUrls(
+  result.page,
+  result.totalPages,
+  pageBase,
+  firstPageUrl
+);
+const ui = getLocaleConfig(locale).ui;
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, ui['home.pageTitle'])}
+  description={ui['home.pageDescription']}
+  image={items[0]?.coverImage}
+  prevUrl={prevUrl}
+  nextUrl={nextUrl}
+>
+  {items.length === 0 ? (
+    <p data-i18n="home.empty">{ui['home.empty']}</p>
+  ) : (
+    <section class="home-grid" aria-label={ui['home.feedAria']}>
+      {items.map((article, index) => (
+        <ArticleCard article={article} featured={index === 0} />
+      ))}
+    </section>
+  )}
+
+  <Pagination
+    currentPage={result.page}
+    totalPages={result.totalPages}
+    baseUrl={pageBase}
+    firstPageUrl={firstPageUrl}
+  />
+</BaseLayout>
+
+<style>
+  .home-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.75rem;
+  }
+
+  @media (max-width: 960px) {
+    .home-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 640px) {
+    .home-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

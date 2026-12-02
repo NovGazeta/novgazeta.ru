@@ -1,0 +1,61 @@
+---
+import ArticleCard from '@/components/ArticleCard.astro';
+import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+import type { Article } from '@/lib/types';
+
+interface Props {
+  articles: Article[];
+  locale?: LocaleCode;
+}
+
+const { articles, locale: localeProp } = Astro.props;
+const locale = localeProp ?? getDefaultLocale();
+const ui = getLocaleConfig(locale).ui;
+---
+
+{articles.length > 0 && (
+  <section class="related" aria-labelledby="related-heading">
+    <h2 id="related-heading" class="related__heading" data-i18n="article.related">
+      {ui['article.related']}
+    </h2>
+    <div class="related__grid">
+      {articles.map((article) => (
+        <ArticleCard article={article} />
+      ))}
+    </div>
+  </section>
+)}
+
+<style>
+  .related {
+    margin-top: 3rem;
+    padding-top: 1.75rem;
+    border-top: 2px solid var(--border-strong);
+  }
+
+  .related__heading {
+    margin: 0 0 1.25rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.45rem, 3vw, 1.85rem);
+    font-weight: 800;
+    line-height: 1.2;
+  }
+
+  .related__grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.5rem;
+  }
+
+  @media (max-width: 960px) {
+    .related__grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 640px) {
+    .related__grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

@@ -1,0 +1,168 @@
+---
+import { getDefaultLocale, getLocaleConfig } from '@/lib/i18n';
+import { getPageHref } from '@/lib/pagination';
+
+interface Props {
+  currentPage: number;
+  totalPages: number;
+  baseUrl: string; // e.g. '/page' or '/archive/2026'
+  firstPageUrl?: string; // e.g. '/' or '/archive/2026'
+  /** Force full document load (`data-astro-reload`) instead of ClientRouter. */
+  forceReload?: boolean;
+}
+
+const {
+  currentPage,
+  totalPages,
+  baseUrl,
+  firstPageUrl = baseUrl,
+  forceReload = false,
+} = Astro.props;
+const ui = getLocaleConfig(getDefaultLocale()).ui;
+
+if (totalPages <= 1) return;
+
+// Compact page list with ellipsis gaps
+const pages: (number | 'ellipsis')[] = [];
+for (let i = 1; i <= totalPages; i++) {
+  if (i === 1 || i === totalPages || (i >= currentPage - 1 && i <= currentPage + 1)) {
+    pages.push(i);
+  } else if (pages[pages.length - 1] !== 'ellipsis') {
+    pages.push('ellipsis');
+  }
+}
+---
+
+<nav
+  class="pagination"
+  aria-label={ui['pagination.label']}
+  data-i18n-attr="aria-label:pagination.label"
+>
+  {currentPage > 1 ? (
+    <a
+      href={getPageHref(currentPage - 1, baseUrl, firstPageUrl)}
+      class="pagination__btn"
+      data-i18n="pagination.prev"
+      data-astro-reload={forceReload ? true : undefined}
+    >
+      {ui['pagination.prev']}
+    </a>
+  ) : (
+    <span
+      class="pagination__btn pagination__btn--disabled"
+      aria-disabled="true"
+      data-i18n="pagination.prev"
+    >
+      {ui['pagination.prev']}
+    </span>
+  )}
+
+  <ul class="pagination__list">
+    {pages.map((item) => (
+      <li>
+        {item === 'ellipsis' ? (
+          <span class="pagination__ellipsis">…</span>
+        ) : item === currentPage ? (
+          <span class="pagination__page pagination__page--active" aria-current="page">
+            {item}
+          </span>
+        ) : (
+          <a
+            href={getPageHref(item, baseUrl, firstPageUrl)}
+            class="pagination__page"
+            data-astro-reload={forceReload ? true : undefined}
+          >
+            {item}
+          </a>
+        )}
+      </li>
+    ))}
+  </ul>
+
+  {currentPage < totalPages ? (
+    <a
+      href={getPageHref(currentPage + 1, baseUrl, firstPageUrl)}
+      class="pagination__btn"
+      data-i18n="pagination.next"
+      data-astro-reload={forceReload ? true : undefined}
+    >
+      {ui['pagination.next']}
+    </a>
+  ) : (
+    <span
+      class="pagination__btn pagination__btn--disabled"
+      aria-disabled="true"
+      data-i18n="pagination.next"
+    >
+      {ui['pagination.next']}
+    </span>
+  )}
+</nav>
+
+<style>
+  .pagination {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin: 2.5rem 0;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+  }
+
+  .pagination__list {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .pagination__btn,
+  .pagination__page {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 2.1rem;
+    height: 2.1rem;
+    padding: 0 0.65rem;
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    text-decoration: none;
+    background: var(--bg-page);
+  }
+
+  .pagination__btn:hover,
+  .pagination__page:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-surface);
+  }
+
+  .pagination__page--active {
+    background: var(--text-primary);
+    color: var(--bg-page);
+    border-color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .pagination__btn--disabled {
+    opacity: 0.4;
+    pointer-events: none;
+  }
+
+  .pagination__ellipsis {
+    padding: 0 0.35rem;
+    color: var(--text-secondary);
+  }
+
+  @media (max-width: 480px) {
+    .pagination {
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.75rem;
+    }
+  }
+</style>

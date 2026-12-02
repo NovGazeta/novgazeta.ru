@@ -1,0 +1,59 @@
+---
+import { getActiveBreakingArticle } from '@/lib/breakingCache';
+import { articleHref } from '@/lib/site';
+
+const breaking = await getActiveBreakingArticle();
+const href = breaking ? articleHref(breaking) : '';
+const pathname = Astro.url.pathname;
+const isCurrent = breaking != null && (pathname === href || pathname.startsWith(`${href}/`));
+---
+
+{breaking && !isCurrent && (
+  <div class="breaking-banner" role="status">
+    <div class="container breaking-banner__inner">
+      <span class="breaking-banner__label">Срочно</span>
+      <a class="breaking-banner__link" href={href}>
+        {breaking.title}
+      </a>
+    </div>
+  </div>
+)}
+
+<style>
+  .breaking-banner {
+    background: var(--text-primary);
+    color: var(--bg-page);
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  .breaking-banner__inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.55rem 0.85rem;
+    padding: 0.55rem 0;
+    font-family: var(--font-sans);
+  }
+
+  .breaking-banner__label {
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--bg-page);
+    opacity: 0.85;
+  }
+
+  .breaking-banner__link {
+    color: var(--bg-page);
+    text-decoration: none;
+    font-size: 0.92rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .breaking-banner__link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+</style>

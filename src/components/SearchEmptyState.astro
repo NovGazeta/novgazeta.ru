@@ -1,0 +1,234 @@
+---
+import ArticleCard from '@/components/ArticleCard.astro';
+import { fillUiTemplate, getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+import { homeHref, localeHref } from '@/lib/site';
+import type { Article, RubricWithCount, TagWithCount } from '@/lib/types';
+
+interface Props {
+  query: string;
+  tags: TagWithCount[];
+  rubrics: RubricWithCount[];
+  latest: Article[];
+  locale?: LocaleCode;
+  tagLimit?: number;
+  rubricLimit?: number;
+  latestLimit?: number;
+}
+
+const {
+  query,
+  tags,
+  rubrics,
+  latest,
+  locale: localeProp,
+  tagLimit = 12,
+  rubricLimit = 8,
+  latestLimit = 3,
+} = Astro.props;
+const locale = localeProp ?? getDefaultLocale();
+const ui = getLocaleConfig(locale).ui;
+
+const visibleTags = tags.slice(0, tagLimit);
+const visibleRubrics = rubrics.slice(0, rubricLimit);
+const visibleLatest = latest.slice(0, latestLimit);
+const noResultsLead = fillUiTemplate(locale, 'search.emptyNoResults', { query });
+---
+
+<section
+  class="search-empty"
+  aria-label={ui['search.emptyAria']}
+  data-i18n-attr="aria-label:search.emptyAria"
+>
+  {query ? (
+    <p
+      class="search-empty__lead"
+      data-i18n-template="search.emptyNoResults"
+      data-i18n-vars={JSON.stringify({ query })}
+    >
+      {noResultsLead}
+    </p>
+  ) : (
+    <p class="search-empty__lead" data-i18n="search.emptyPrompt">
+      {ui['search.emptyPrompt']}
+    </p>
+  )}
+
+  {visibleRubrics.length > 0 && (
+    <div class="search-empty__block">
+      <div class="search-empty__head">
+        <h2 class="search-empty__title" data-i18n="search.emptyRubrics">
+          {ui['search.emptyRubrics']}
+        </h2>
+        <a
+          href={localeHref(locale, 'rubrics')}
+          class="search-empty__all"
+          data-i18n="search.emptyAllRubrics"
+          data-locale-path="rubrics"
+        >
+          {ui['search.emptyAllRubrics']}
+        </a>
+      </div>
+      <ul class="search-empty__chips">
+        {visibleRubrics.map((rubric) => (
+          <li>
+            <a href={localeHref(locale, 'rubric', rubric.slug)} class="search-empty__chip">
+              <span>{rubric.name}</span>
+              <span class="search-empty__count">{rubric.count}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )}
+
+  {visibleTags.length > 0 && (
+    <div class="search-empty__block">
+      <div class="search-empty__head">
+        <h2 class="search-empty__title" data-i18n="search.emptyTags">
+          {ui['search.emptyTags']}
+        </h2>
+        <a
+          href={localeHref(locale, 'tags')}
+          class="search-empty__all"
+          data-i18n="tags.all"
+          data-locale-path="tags"
+        >
+          {ui['tags.all']}
+        </a>
+      </div>
+      <ul class="search-empty__chips">
+        {visibleTags.map((tag) => (
+          <li>
+            <a href={localeHref(locale, 'tag', tag.slug)} class="search-empty__chip">
+              <span>#{tag.name}</span>
+              <span class="search-empty__count">{tag.count}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )}
+
+  {visibleLatest.length > 0 && (
+    <div class="search-empty__block">
+      <div class="search-empty__head">
+        <h2 class="search-empty__title" data-i18n="search.emptyLatest">
+          {ui['search.emptyLatest']}
+        </h2>
+        <a
+          href={homeHref(locale)}
+          class="search-empty__all"
+          data-i18n="search.emptyHome"
+          data-locale-home
+        >
+          {ui['search.emptyHome']}
+        </a>
+      </div>
+      <div class="search-empty__latest">
+        {visibleLatest.map((article) => (
+          <ArticleCard article={article} />
+        ))}
+      </div>
+    </div>
+  )}
+</section>
+
+<style>
+  .search-empty {
+    display: flex;
+    flex-direction: column;
+    gap: 1.75rem;
+  }
+
+  .search-empty__lead {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.98rem;
+    line-height: 1.55;
+    color: var(--text-secondary);
+  }
+
+  .search-empty__block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.7rem;
+  }
+
+  .search-empty__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .search-empty__title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 1.2rem;
+    font-weight: 800;
+    line-height: 1.2;
+  }
+
+  .search-empty__all {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    color: var(--accent);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .search-empty__all:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .search-empty__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .search-empty__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.28rem 0.6rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    text-decoration: none;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+  }
+
+  .search-empty__chip:hover {
+    color: var(--accent);
+    border-color: var(--border-strong);
+  }
+
+  .search-empty__count {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+  }
+
+  .search-empty__latest {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.75rem;
+  }
+
+  @media (max-width: 960px) {
+    .search-empty__latest {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-width: 640px) {
+    .search-empty__latest {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

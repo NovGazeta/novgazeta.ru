@@ -1,0 +1,121 @@
+---
+import { getDefaultLocale, getLocaleConfig } from '@/lib/i18n';
+import { articleHref } from '@/lib/site';
+
+interface Props {
+  language: string;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  rubricName?: string;
+}
+
+const { language, slug, title, subtitle = '', rubricName = '' } = Astro.props;
+const href = articleHref({ language, slug });
+const ui = getLocaleConfig(getDefaultLocale()).ui;
+---
+
+<button
+  type="button"
+  class="bookmark-btn"
+  data-bookmark-btn
+  data-bookmark-slug={slug}
+  data-bookmark-title={title}
+  data-bookmark-subtitle={subtitle}
+  data-bookmark-href={href}
+  data-bookmark-rubric={rubricName}
+  aria-pressed="false"
+>
+  <span data-bookmark-label>{ui['save.button']}</span>
+</button>
+
+<script>
+  import {
+    bookmarkKey,
+    hasBookmark,
+    readBookmarksFromStorage,
+    toggleBookmark,
+    writeBookmarksToStorage,
+    type BookmarkItem,
+  } from '../lib/bookmarks';
+
+  function readItems(): BookmarkItem[] {
+    return readBookmarksFromStorage(localStorage);
+  }
+
+  function writeItems(items: BookmarkItem[]) {
+    writeBookmarksToStorage(localStorage, items);
+    document.dispatchEvent(new CustomEvent('bookmarks:change'));
+  }
+
+  function syncButton(button: HTMLButtonElement) {
+    const href = button.dataset.bookmarkHref || '';
+    const slug = button.dataset.bookmarkSlug || '';
+    const key = href || slug;
+    const saved = hasBookmark(readItems(), key);
+    const label = button.querySelector('[data-bookmark-label]');
+    button.setAttribute('aria-pressed', saved ? 'true' : 'false');
+    button.classList.toggle('is-saved', saved);
+    if (label) {
+      const locale = document.documentElement.dataset.locale || 'en';
+      const ui = window.__ASTRONEWS_I18N__?.locales?.[locale]?.ui || {};
+      label.textContent = saved ? ui['save.saved'] || 'Saved' : ui['save.button'] || 'Save';
+    }
+  }
+
+  function bindBookmarks(root: ParentNode = document) {
+    root.querySelectorAll<HTMLButtonElement>('[data-bookmark-btn]').forEach((button) => {
+      syncButton(button);
+      if (button.dataset.bound === '1') return;
+      button.dataset.bound = '1';
+
+      button.addEventListener('click', () => {
+        const item: BookmarkItem = {
+          slug: button.dataset.bookmarkSlug || '',
+          title: button.dataset.bookmarkTitle || '',
+          subtitle: button.dataset.bookmarkSubtitle || undefined,
+          href: button.dataset.bookmarkHref || '/',
+          rubricName: button.dataset.bookmarkRubric || undefined,
+          savedAt: Date.now(),
+        };
+        if (!bookmarkKey(item)) return;
+
+        const result = toggleBookmark(readItems(), item);
+        writeItems(result.items);
+        syncButton(button);
+      });
+    });
+  }
+
+  bindBookmarks();
+  document.addEventListener('astro:page-load', () => bindBookmarks());
+  document.addEventListener('bookmarks:change', () => {
+    document.querySelectorAll<HTMLButtonElement>('[data-bookmark-btn]').forEach(syncButton);
+  });
+</script>
+
+<style>
+  .bookmark-btn {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 0.35rem 0.7rem;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  .bookmark-btn:hover,
+  .bookmark-btn.is-saved {
+    color: var(--accent);
+    border-color: var(--border-strong);
+  }
+
+  .bookmark-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+</style>

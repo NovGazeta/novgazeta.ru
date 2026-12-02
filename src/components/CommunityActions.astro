@@ -1,0 +1,104 @@
+---
+import BookmarkButton from '@/components/BookmarkButton.astro';
+import ShareButtons from '@/components/ShareButtons.astro';
+import { getDefaultLocale, getLocaleConfig, isLocaleCode } from '@/lib/i18n';
+import { getTelegramUrl, localeHref } from '@/lib/site';
+
+interface Props {
+  language: string;
+  slug: string;
+  title: string;
+  subtitle?: string;
+  rubricName?: string;
+  shareUrl: string;
+}
+
+const { language, slug, title, subtitle = '', rubricName = '', shareUrl } = Astro.props;
+const locale = isLocaleCode(language) ? language : getDefaultLocale();
+const ui = getLocaleConfig(locale).ui;
+const savedHref = localeHref(locale, 'saved');
+const telegramUrl = getTelegramUrl();
+const discussHref = telegramUrl
+  ? `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(title)}`
+  : '';
+---
+
+<section
+  class="community"
+  aria-label={ui['community.actions']}
+  data-i18n-attr="aria-label:community.actions"
+>
+  <ShareButtons title={title} url={shareUrl} discussHref={discussHref} />
+
+  <div class="community__block" aria-labelledby="community-save-label">
+    <div id="community-save-label" class="community__label" data-i18n="formyself.label">
+      {ui['formyself.label']}
+    </div>
+    <div class="community__actions">
+      <BookmarkButton
+        language={language}
+        slug={slug}
+        title={title}
+        subtitle={subtitle}
+        rubricName={rubricName}
+      />
+      <a class="community__link" href={savedHref} data-i18n="save.list" data-locale-path="saved">
+        {ui['save.list']}
+      </a>
+    </div>
+  </div>
+</section>
+
+<style>
+  .community {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+  }
+
+  .community__block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+
+  .community__label {
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+  }
+
+  .community__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+  }
+
+  .community__link {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 0.35rem 0.7rem;
+    color: var(--text-primary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    text-decoration: none;
+  }
+
+  .community__link:hover {
+    color: var(--accent);
+    border-color: var(--border-strong);
+  }
+
+  .community__link:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+</style>

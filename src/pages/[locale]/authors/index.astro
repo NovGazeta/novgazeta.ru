@@ -1,0 +1,181 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import AuthorAvatar from '@/components/AuthorAvatar.astro';
+import Pagination from '@/components/Pagination.astro';
+import { getDataProvider } from '@/lib/db';
+import { fillUiTemplate, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { getAdjacentPageUrls } from '@/lib/pagination';
+import { formatPageTitle, localeHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const PAGE_SIZE = 24;
+const provider = getDataProvider();
+const paginated = await provider.getAuthorsPaginated(1, PAGE_SIZE, locale);
+const authors = paginated.items;
+const authorsBase = localeHref(locale, 'authors');
+const { prevUrl, nextUrl } = getAdjacentPageUrls(
+  paginated.page,
+  paginated.totalPages,
+  authorsBase,
+  authorsBase
+);
+const ui = getLocaleConfig(locale).ui;
+const subtitle = fillUiTemplate(locale, 'authors.subtitle', { total: paginated.total });
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, ui['authors.pageTitle'])}
+  description={ui['authors.pageDescription']}
+  prevUrl={prevUrl}
+  nextUrl={nextUrl}
+>
+  <header class="authors-header">
+    <h1 class="authors-header__title" data-i18n="authors.heading">
+      {ui['authors.heading']}
+    </h1>
+    <p
+      class="authors-header__subtitle"
+      data-i18n-template="authors.subtitle"
+      data-i18n-vars={JSON.stringify({ total: paginated.total })}
+    >
+      {subtitle}
+    </p>
+  </header>
+
+  {authors.length === 0 ? (
+    <p data-i18n="authors.empty">{ui['authors.empty']}</p>
+  ) : (
+    <div class="authors-list">
+      {authors.map((author) => (
+        <article class="author-card">
+          {author.avatar && (
+            <a href={localeHref(locale, 'author', author.slug)} class="author-card__avatar-link">
+              <AuthorAvatar
+                src={author.avatar}
+                alt={author.name}
+                size={68}
+                class="author-card__avatar"
+              />
+            </a>
+          )}
+
+          <div class="author-card__body">
+            <h2 class="author-card__name">
+              <a href={localeHref(locale, 'author', author.slug)}>{author.name}</a>
+            </h2>
+            {author.role && <div class="author-card__role">{author.role}</div>}
+            {author.bio && <p class="author-card__bio">{author.bio}</p>}
+            <a
+              href={localeHref(locale, 'author', author.slug)}
+              class="author-card__link"
+              data-i18n="authors.allArticles"
+            >
+              {ui['authors.allArticles']}
+            </a>
+          </div>
+        </article>
+      ))}
+    </div>
+  )}
+
+  <Pagination
+    currentPage={paginated.page}
+    totalPages={paginated.totalPages}
+    baseUrl={authorsBase}
+    firstPageUrl={authorsBase}
+  />
+</BaseLayout>
+
+<style>
+  .authors-header {
+    padding-bottom: 1rem;
+    margin-bottom: 2rem;
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .authors-header__title {
+    margin: 0 0 0.4rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.8rem, 3.5vw, 2.5rem);
+  }
+
+  .authors-header__subtitle {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.92rem;
+    color: var(--text-secondary);
+  }
+
+  .authors-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 1.5rem;
+  }
+
+  .author-card {
+    display: flex;
+    gap: 1rem;
+    padding: 1.25rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .author-card__avatar {
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid var(--border);
+  }
+
+  .author-card__name {
+    margin: 0 0 0.2rem;
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+  }
+
+  .author-card__name a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .author-card__name a:hover {
+    color: var(--accent);
+  }
+
+  .author-card__role {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 0.55rem;
+  }
+
+  .author-card__bio {
+    margin: 0 0 0.75rem;
+    font-size: 0.92rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  .author-card__link {
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .author-card__link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+</style>

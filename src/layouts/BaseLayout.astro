@@ -1,0 +1,153 @@
+---
+import { ClientRouter } from 'astro:transitions';
+/* RU site: only cyrillic (+ext) and latin — skip greek/vietnamese/etc. */
+import '@fontsource/inter/cyrillic-400.css';
+import '@fontsource/inter/cyrillic-ext-400.css';
+import '@fontsource/inter/latin-400.css';
+import '@fontsource/inter/cyrillic-500.css';
+import '@fontsource/inter/cyrillic-ext-500.css';
+import '@fontsource/inter/latin-500.css';
+import '@fontsource/inter/cyrillic-600.css';
+import '@fontsource/inter/cyrillic-ext-600.css';
+import '@fontsource/inter/latin-600.css';
+import '@fontsource/inter/cyrillic-700.css';
+import '@fontsource/inter/cyrillic-ext-700.css';
+import '@fontsource/inter/latin-700.css';
+import '@fontsource/lora/cyrillic-400.css';
+import '@fontsource/lora/cyrillic-ext-400.css';
+import '@fontsource/lora/latin-400.css';
+import '@fontsource/lora/cyrillic-400-italic.css';
+import '@fontsource/lora/cyrillic-ext-400-italic.css';
+import '@fontsource/lora/latin-400-italic.css';
+import '@fontsource/lora/cyrillic-600.css';
+import '@fontsource/lora/cyrillic-ext-600.css';
+import '@fontsource/lora/latin-600.css';
+import '@fontsource/lora/cyrillic-700.css';
+import '@fontsource/lora/cyrillic-ext-700.css';
+import '@fontsource/lora/latin-700.css';
+import '@fontsource/playfair-display/cyrillic-700.css';
+import '@fontsource/playfair-display/latin-700.css';
+import '@fontsource/playfair-display/cyrillic-700-italic.css';
+import '@fontsource/playfair-display/latin-700-italic.css';
+import '@fontsource/playfair-display/cyrillic-900.css';
+import '@fontsource/playfair-display/latin-900.css';
+import BackToTop from '@/components/BackToTop.astro';
+import BreakingBanner from '@/components/BreakingBanner.astro';
+import Header from '@/components/Header.astro';
+import Footer from '@/components/Footer.astro';
+import RouteTransitionLoader from '@/components/RouteTransitionLoader.astro';
+import SEO from '@/components/SEO.astro';
+import {
+  buildI18nClientPayload,
+  getDefaultLocale,
+  getLocaleConfig,
+  type LocaleCode,
+} from '@/lib/i18n';
+import {
+  AGENT_SEARCH_DOCUMENTATION,
+  AGENT_SEARCH_INSTRUCTIONS,
+  agentSearchEndpointTemplate,
+} from '@/lib/agentSearch';
+import { getSiteUrl, localeHref } from '@/lib/site';
+import type { Article } from '@/lib/types';
+import '../styles/global.css';
+import '../styles/print.css';
+
+interface Props {
+  title: string;
+  description: string;
+  image?: string;
+  article?: Article;
+  canonicalUrl?: string;
+  noindex?: boolean;
+  prevUrl?: string;
+  nextUrl?: string;
+  /** Page content locale (e.g. /en/about). UI chrome still follows client preference elsewhere. */
+  locale?: LocaleCode;
+  /** Include Astro `<ClientRouter />` + route loader. Default: on. */
+  clientRouter?: boolean;
+}
+
+const {
+  title,
+  description,
+  image,
+  article,
+  canonicalUrl,
+  noindex = false,
+  prevUrl,
+  nextUrl,
+  locale: localeProp,
+  clientRouter: enableClientRouter = true,
+} = Astro.props;
+
+const locale = localeProp ?? getDefaultLocale();
+const localeCfg = getLocaleConfig(locale);
+const i18nPayload = buildI18nClientPayload();
+const agentSearchEndpoint = agentSearchEndpointTemplate(getSiteUrl());
+---
+
+<!doctype html>
+<html lang={localeCfg.htmlLang} class="i18n-pending" data-locale={locale}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#111111" />
+    <meta name="agent:instructions" content={AGENT_SEARCH_INSTRUCTIONS} />
+    <meta name="agent:endpoint" content={agentSearchEndpoint} />
+    <meta name="agent:method" content="GET" />
+    <meta name="agent:documentation" content={AGENT_SEARCH_DOCUMENTATION} />
+    <link rel="alternate" type="application/rss+xml" title="RSS" href={localeHref(locale, 'rss.xml')} />
+    <style is:inline>
+      html.i18n-pending body {
+        visibility: hidden;
+      }
+    </style>
+
+    <!-- Theme + i18n bootstrap before paint -->
+    <script is:inline>
+      (() => {
+        const saved = localStorage.getItem('theme');
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const theme = saved || (prefersDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      })();
+    </script>
+    <script is:inline define:vars={{ i18nPayload }}>
+      window.__ASTRONEWS_I18N__ = i18nPayload;
+    </script>
+    <script is:inline src="/i18n-runtime.js"></script>
+
+    {enableClientRouter ? <ClientRouter /> : null}
+
+    <SEO
+      title={title}
+      description={description}
+      image={image}
+      article={article}
+      canonicalUrl={canonicalUrl}
+      noindex={noindex}
+      prevUrl={prevUrl}
+      nextUrl={nextUrl}
+      locale={locale}
+    />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content" data-i18n="skip.toContent">
+      {localeCfg.ui['skip.toContent']}
+    </a>
+    <BreakingBanner />
+    <Header locale={locale} />
+    <main id="main-content" class="container" style="min-height: 60vh;" tabindex="-1">
+      <slot />
+    </main>
+    <Footer locale={locale} />
+    <BackToTop />
+    {enableClientRouter ? <RouteTransitionLoader locale={locale} /> : null}
+  </body>
+</html>

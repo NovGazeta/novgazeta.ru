@@ -1,0 +1,1246 @@
+import 'dotenv/config';
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
+import matter from 'gray-matter';
+import { marked } from 'marked';
+import { createClient as createLibsqlClient } from '@libsql/client';
+import { createClient as createSupabaseClient } from '@supabase/supabase-js';
+import { Pool } from 'pg';
+import { createD1Client } from '../src/lib/db/d1Client';
+import type { SqliteDb } from '../src/lib/db/sqliteTypes';
+import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
+import {
+  normalizeAssetHref,
+  splitAuthorsWithRoles,
+  splitDelimitedField,
+} from '../src/lib/frontmatter';
+import { localeCodes, type LocaleCode } from '../src/config';
+import {
+  defaultAuthorName,
+  defaultRubricName,
+  defaultRubricSlug,
+} from '../src/lib/contentFallbacks';
+import { getConfiguredMarkdownRoots } from '../src/lib/db/markdown';
+import { toSlug } from '../src/lib/translit';
+
+/** Markdown roots: `PRIVATE_MARKDOWN_ARTICLES_DIR` or per-locale `markdownArticlesDir`. */
+function getConfiguredArticlesDirs(): Array<{ locale: LocaleCode; dir: string }> {
+  return getConfiguredMarkdownRoots().map((root) => {
+    const locale = (localeCodes as readonly string[]).includes(root.language)
+      ? (root.language as LocaleCode)
+      : localeCodes[0];
+    return { locale, dir: root.dir };
+  });
+}
+
+const POSTGRES_SCHEMA_FILE = path.resolve(process.cwd(), 'scripts/schema.postgres.sql');
+const D1_SCHEMA_FILE = path.resolve(process.cwd(), 'scripts/schema.d1.sql');
+const SQLITE_SCHEMA_FILE = path.resolve(process.cwd(), 'scripts/schema.sqlite.sql');
+
+const POSTGRES_SCHEMA_FALLBACK_SQL = `
+CREATE TABLE IF NOT EXISTS rubrics (
+  id TEXT PRIMARY KEY,
+  language TEXT NOT NULL DEFAULT 'en',
+  slug TEXT NOT NULL,
+  name TEXT NOT NULL,
+  UNIQUE (language, slug)
+);
+
+CREATE TABLE IF NOT EXISTS authors (
+  id TEXT PRIMARY KEY,
+  language TEXT NOT NULL DEFAULT 'en',
+  slug TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT '',
+  bio TEXT NOT NULL DEFAULT '',
+  avatar TEXT,
+  UNIQUE (language, slug)
+);
+
+CREATE TABLE IF NOT EXISTS tags (
+  id TEXT PRIMARY KEY,
+  language TEXT NOT NULL DEFAULT 'en',
+  slug TEXT NOT NULL,
+  name TEXT NOT NULL,
+  UNIQUE (language, slug)
+);
+
+CREATE TABLE IF NOT EXISTS articles (
+  id TEXT PRIMARY KEY,
+  language TEXT NOT NULL DEFAULT 'en',
+  slug TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  content_html TEXT NOT NULL DEFAULT '',
+  plain_text TEXT NOT NULL DEFAULT '',
+  published_at TIMESTAMPTZ NOT NULL,
+  updated_at TIMESTAMPTZ,
+  rubric_id TEXT REFERENCES rubrics(id) ON DELETE SET NULL,
+  genre TEXT NOT NULL DEFAULT '',
+  cover_image TEXT,
+  cover_caption TEXT,
+  featured BOOLEAN NOT NULL DEFAULT FALSE,
+  UNIQUE (language, slug)
+);
+
+CREATE TABLE IF NOT EXISTS article_authors (
+  article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  author_id TEXT NOT NULL REFERENCES authors(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (article_id, author_id)
+);
+
+CREATE TABLE IF NOT EXISTS article_tags (
+  article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+  PRIMARY KEY (article_id, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_articles_published_at_desc
+  ON articles (published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_articles_rubric_published_desc
+  ON articles (rubric_id, published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_article_authors_author_id
+  ON article_authors (author_id);
+
+CREATE INDEX IF NOT EXISTS idx_article_authors_article_pos
+  ON article_authors (article_id, position ASC);
+
+CREATE INDEX IF NOT EXISTS idx_article_tags_tag_id
+  ON article_tags (tag_id);
+
+CREATE INDEX IF NOT EXISTS idx_rubrics_language
+  ON rubrics (language);
+
+CREATE INDEX IF NOT EXISTS idx_authors_language
+  ON authors (language);
+
+CREATE INDEX IF NOT EXISTS idx_tags_language
+  ON tags (language);
+`;
+
+loadEnvFile(getEnvFlagPath());
+
+interface ParsedEntity {
+  id: string;
+  language: string;
+  slug: string;
+  name: string;
+}
+
+interface ParsedAuthor extends ParsedEntity {
+  role: string;
+  bio: string;
+  avatar: string | null;
+}
+
+interface ParsedArticle {
+  id: string;
+  language: string;
+  slug: string;
+  source: string;
+  title: string;
+  subtitle: string;
+  contentHtml: string;
+  plainText: string;
+  publishedAt: string;
+  updatedAt: string | null;
+  rubric: ParsedEntity;
+  genre: string;
+  tags: ParsedEntity[];
+  authors: ParsedAuthor[];
+  coverImage: string | null;
+  coverCaption: string | null;
+  featured: boolean;
+}
+
+interface MigrationStats {
+  inserted: number;
+  updated: number;
+  skipped: number;
+}
+
+interface MigrationOptions {
+  skipExisting: boolean;
+}
+
+function shouldSkipExistingArticles(): boolean {
+  if (process.argv.includes('--skip-existing')) return true;
+  const envVal = (process.env.PRIVATE_SKIP_EXISTING || '').trim().toLowerCase();
+  return envVal === '1' || envVal === 'true' || envVal === 'yes';
+}
+
+function shouldLogProgress(index: number, total: number, step = 50): boolean {
+  if (total <= 50) return true;
+  return index === 1 || index === total || index % step === 0;
+}
+
+function formatProgressPrefix(current: number, total: number): string {
+  const pct = total > 0 ? Math.round((current / total) * 100) : 100;
+  return `[${current}/${total} · ${pct}%]`;
+}
+
+function formatDurationMs(durationMs: number): string {
+  if (durationMs < 1000) return `${Math.round(durationMs)} мс`;
+  return `${(durationMs / 1000).toFixed(2)} с`;
+}
+
+function formatStatsSummary(stats: MigrationStats): string {
+  return `новых: ${stats.inserted}, обновлено: ${stats.updated}, пропущено: ${stats.skipped}`;
+}
+
+function deterministicUuid(input: string): string {
+  const hex = createHash('sha256').update(input).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+const renderer = new marked.Renderer();
+renderer.image = ({ href, title, text }) => {
+  const src = normalizeAssetHref(href) || href || '';
+  const caption = title ? `<figcaption>${title}</figcaption>` : '';
+  return `<figure><img src="${src}" alt="${text || ''}" loading="lazy" />${caption}</figure>`;
+};
+marked.use({ renderer });
+
+function parseRubricField(rawRubric: unknown, language: string): ParsedEntity {
+  const name = (typeof rawRubric === 'string' && rawRubric.trim()) || defaultRubricName(language);
+  const slug = toSlug(name) || defaultRubricSlug(language);
+  return {
+    id: deterministicUuid(`rubric:${language}:${slug}`),
+    language,
+    slug,
+    name,
+  };
+}
+
+function parseAuthorsField(rawAuthors: unknown, language: string): ParsedAuthor[] {
+  const entries = splitAuthorsWithRoles(rawAuthors);
+  const effectiveEntries =
+    entries.length > 0 ? entries : [{ name: defaultAuthorName(language), role: undefined }];
+
+  return effectiveEntries.map((entry, idx) => {
+    const slug = toSlug(entry.name) || `author-${idx + 1}`;
+    return {
+      id: deterministicUuid(`author:${language}:${slug}`),
+      language,
+      slug,
+      name: entry.name,
+      role: entry.role ?? '',
+      bio: '',
+      avatar: null,
+    };
+  });
+}
+
+function parseTagsField(rawTags: unknown, language: string): ParsedEntity[] {
+  const names = splitDelimitedField(rawTags);
+  return names.map((name, idx) => {
+    const slug = toSlug(name) || `tag-${idx + 1}`;
+    return {
+      id: deterministicUuid(`tag:${language}:${slug}`),
+      language,
+      slug,
+      name,
+    };
+  });
+}
+
+function entityKey(language: string, slug: string): string {
+  return `${language}:${slug}`;
+}
+
+function buildSlugFromFilePath(fullFilePath: string, articlesDir: string): string {
+  const rel = path.relative(articlesDir, fullFilePath);
+  return rel
+    .replace(/\.md$/i, '')
+    .split(path.sep)
+    .join('/')
+    .replace(/^\/+|\/+$/g, '');
+}
+
+function stripMarkdownToPlainText(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_~-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function collectMarkdownFiles(dir: string): Promise<string[]> {
+  if (!fsSync.existsSync(dir)) return [];
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectMarkdownFiles(fullPath)));
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+      files.push(fullPath);
+    }
+  }
+
+  return files;
+}
+
+async function readMarkdownArticles(): Promise<ParsedArticle[]> {
+  const startTime = performance.now();
+  const roots = getConfiguredArticlesDirs();
+  const queued: Array<{ locale: LocaleCode; dir: string; filePath: string }> = [];
+
+  for (const { locale, dir } of roots) {
+    const mdFiles = await collectMarkdownFiles(dir);
+    console.log(
+      `[${locale}] markdownArticlesDir=${dir} — файлов: ${mdFiles.length}${
+        mdFiles.length === 0 && !fsSync.existsSync(dir) ? ' (каталог отсутствует)' : ''
+      }`
+    );
+    for (const filePath of mdFiles) {
+      queued.push({ locale, dir, filePath });
+    }
+  }
+
+  const total = queued.length;
+  const items: ParsedArticle[] = [];
+  const seenKeys = new Set<string>();
+  let skippedDuplicates = 0;
+
+  console.log(`Найдено Markdown-файлов для обработки: ${total}`);
+
+  for (let idx = 0; idx < total; idx++) {
+    const { locale, dir, filePath } = queued[idx];
+    const current = idx + 1;
+    const raw = await fs.readFile(filePath, 'utf-8');
+    const { data, content } = matter(raw);
+
+    const slug = buildSlugFromFilePath(filePath, dir);
+    const language = locale;
+    const key = `${language}:${slug}`;
+    if (seenKeys.has(key)) {
+      skippedDuplicates += 1;
+      console.log(`${formatProgressPrefix(current, total)} Пропущен дубликат «${key}»`);
+      continue;
+    }
+    seenKeys.add(key);
+
+    const rubric = parseRubricField(data.rubric, language);
+    const authors = parseAuthorsField(data.authors, language);
+    const tags = parseTagsField(data.tags, language);
+    const contentHtml = await marked.parse(content);
+    const plainText = stripMarkdownToPlainText(content);
+
+    const rawDate = data.date || data.publishedAt;
+    const publishedDate = rawDate ? new Date(String(rawDate)) : new Date(0);
+    const updatedDate = data.updatedAt ? new Date(String(data.updatedAt)) : null;
+
+    items.push({
+      id: deterministicUuid(`article:${key}`),
+      language,
+      slug,
+      source: data.source ? String(data.source).trim() : '',
+      title: String(data.title || slug),
+      subtitle: String(data.subtitle || ''),
+      contentHtml,
+      plainText,
+      publishedAt: publishedDate.toISOString(),
+      updatedAt: updatedDate ? updatedDate.toISOString() : null,
+      rubric,
+      genre: String(data.genre || '').trim(),
+      tags,
+      authors,
+      coverImage: normalizeAssetHref(data.coverImage) ?? null,
+      coverCaption: data.coverCaption ? String(data.coverCaption).trim() : null,
+      featured: Boolean(data.featured),
+    });
+
+    if (shouldLogProgress(current, total)) {
+      console.log(`${formatProgressPrefix(current, total)} [${locale}] Обработан файл: ${slug}`);
+    }
+  }
+
+  console.log(
+    `Чтение и парсинг Markdown завершены за ${formatDurationMs(performance.now() - startTime)}: статей — ${items.length}${
+      skippedDuplicates > 0 ? `, дубликатов пропущено — ${skippedDuplicates}` : ''
+    }`
+  );
+
+  return items;
+}
+
+function collectUniqueEntities(articles: ParsedArticle[]) {
+  const uniqueRubrics = new Map<string, ParsedEntity>();
+  const uniqueAuthors = new Map<string, ParsedAuthor>();
+  const uniqueTags = new Map<string, ParsedEntity>();
+
+  for (const article of articles) {
+    uniqueRubrics.set(entityKey(article.rubric.language, article.rubric.slug), article.rubric);
+    for (const author of article.authors) {
+      const key = entityKey(author.language, author.slug);
+      const existing = uniqueAuthors.get(key);
+      if (!existing) {
+        uniqueAuthors.set(key, author);
+      } else if (!existing.role && author.role) {
+        uniqueAuthors.set(key, { ...existing, role: author.role });
+      }
+    }
+    for (const tag of article.tags) {
+      uniqueTags.set(entityKey(tag.language, tag.slug), tag);
+    }
+  }
+
+  return { uniqueRubrics, uniqueAuthors, uniqueTags };
+}
+
+async function loadPostgresSchemaSql(): Promise<string> {
+  if (fsSync.existsSync(POSTGRES_SCHEMA_FILE)) {
+    return fs.readFile(POSTGRES_SCHEMA_FILE, 'utf-8');
+  }
+  return POSTGRES_SCHEMA_FALLBACK_SQL;
+}
+
+function stripPgTrgmStatements(sql: string): string {
+  return sql
+    .replace(/CREATE EXTENSION IF NOT EXISTS pg_trgm\s*;/gi, '')
+    .replace(/CREATE INDEX IF NOT EXISTS[\s\S]*?USING gin[\s\S]*?;/gi, '');
+}
+
+async function ensurePostgresSchema(client: {
+  query: (sql: string) => Promise<unknown>;
+}): Promise<void> {
+  const schemaSql = await loadPostgresSchemaSql();
+
+  await client.query('SAVEPOINT pg_schema_init');
+  try {
+    await client.query(schemaSql);
+    await client.query('RELEASE SAVEPOINT pg_schema_init');
+  } catch {
+    await client.query('ROLLBACK TO SAVEPOINT pg_schema_init');
+    await client.query(stripPgTrgmStatements(schemaSql));
+    await client.query('RELEASE SAVEPOINT pg_schema_init');
+  }
+
+  // Upgrade older installs that created dictionaries without `language`.
+  for (const table of ['rubrics', 'authors', 'tags'] as const) {
+    await client.query(
+      `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'`
+    );
+  }
+}
+
+async function ensureSqliteDictionaryLanguage(db: {
+  execute: (stmt: { sql: string; args?: unknown[] } | string) => Promise<unknown>;
+}): Promise<void> {
+  for (const table of ['rubrics', 'authors', 'tags'] as const) {
+    try {
+      await db.execute(`ALTER TABLE ${table} ADD COLUMN language TEXT NOT NULL DEFAULT 'en'`);
+    } catch {
+      // Column already exists.
+    }
+  }
+}
+
+async function applySqliteSchemaFile(db: SqliteDb, schemaPath: string, label: string): Promise<void> {
+  if (!fsSync.existsSync(schemaPath)) {
+    console.warn(`[${label}] Schema file not found: ${schemaPath} — skipping apply`);
+    return;
+  }
+  const raw = await fs.readFile(schemaPath, 'utf-8');
+  const statements = raw
+    .split(';')
+    .map((chunk) =>
+      chunk
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('--'))
+        .join('\n')
+        .trim()
+    )
+    .filter(Boolean);
+
+  console.log(`[${label}] Applying schema (${statements.length} statements) from ${path.basename(schemaPath)}...`);
+  for (const sql of statements) {
+    await db.execute(sql);
+  }
+}
+
+async function migrateToSqliteBackend(
+  articles: ParsedArticle[],
+  options: MigrationOptions,
+  db: SqliteDb,
+  label: string
+): Promise<MigrationStats> {
+  const startTime = performance.now();
+
+  await ensureSqliteDictionaryLanguage(db);
+
+  const { uniqueRubrics, uniqueAuthors, uniqueTags } = collectUniqueEntities(articles);
+  const dictsStart = performance.now();
+  console.log(
+    `[${label}] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
+  );
+
+  for (const rubric of uniqueRubrics.values()) {
+    const existing = await db.execute({
+      sql: 'SELECT id FROM rubrics WHERE language = ? AND slug = ? LIMIT 1',
+      args: [rubric.language, rubric.slug],
+    });
+    const rubricId = existing.rows[0]?.id ? String(existing.rows[0].id) : rubric.id;
+
+    await db.execute({
+      sql: `
+        INSERT INTO rubrics (id, language, slug, name)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          language = excluded.language,
+          slug = excluded.slug,
+          name = excluded.name
+      `,
+      args: [rubricId, rubric.language, rubric.slug, rubric.name],
+    });
+  }
+
+  for (const author of uniqueAuthors.values()) {
+    const existing = await db.execute({
+      sql: 'SELECT id FROM authors WHERE language = ? AND slug = ? LIMIT 1',
+      args: [author.language, author.slug],
+    });
+    const authorId = existing.rows[0]?.id ? String(existing.rows[0].id) : author.id;
+
+    await db.execute({
+      sql: `
+        INSERT INTO authors (id, language, slug, name, role, bio, avatar)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          language = excluded.language,
+          slug = excluded.slug,
+          name = excluded.name,
+          role = CASE WHEN excluded.role != '' THEN excluded.role ELSE authors.role END,
+          bio = CASE WHEN excluded.bio != '' THEN excluded.bio ELSE authors.bio END,
+          avatar = COALESCE(excluded.avatar, authors.avatar)
+      `,
+      args: [
+        authorId,
+        author.language,
+        author.slug,
+        author.name,
+        author.role,
+        author.bio,
+        author.avatar,
+      ],
+    });
+  }
+
+  for (const tag of uniqueTags.values()) {
+    const existing = await db.execute({
+      sql: 'SELECT id FROM tags WHERE language = ? AND slug = ? LIMIT 1',
+      args: [tag.language, tag.slug],
+    });
+    const tagId = existing.rows[0]?.id ? String(existing.rows[0].id) : tag.id;
+
+    await db.execute({
+      sql: `
+        INSERT INTO tags (id, language, slug, name)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          language = excluded.language,
+          slug = excluded.slug,
+          name = excluded.name
+      `,
+      args: [tagId, tag.language, tag.slug, tag.name],
+    });
+  }
+  console.log(
+    `[${label}] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
+  );
+
+  const articlesStart = performance.now();
+  const totalArticles = articles.length;
+  const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0 };
+  console.log(
+    `[${label}] Миграция статей: всего ${totalArticles}${options.skipExisting ? ' (режим --skip-existing включён)' : ''}`
+  );
+
+  for (let i = 0; i < totalArticles; i++) {
+    const article = articles[i];
+    const current = i + 1;
+
+    const existingArticle = await db.execute({
+      sql: 'SELECT id FROM articles WHERE language = ? AND slug = ? LIMIT 1',
+      args: [article.language, article.slug],
+    });
+    const isExisting = existingArticle.rows.length > 0;
+
+    if (isExisting && options.skipExisting) {
+      stats.skipped += 1;
+      if (shouldLogProgress(current, totalArticles)) {
+        console.log(
+          `${formatProgressPrefix(current, totalArticles)} [${label}] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+        );
+      }
+      continue;
+    }
+
+    const articleId = isExisting ? String(existingArticle.rows[0].id) : article.id;
+    if (isExisting) {
+      stats.updated += 1;
+    } else {
+      stats.inserted += 1;
+    }
+
+    await db.execute({
+      sql: `
+        INSERT INTO articles (
+          id, language, slug, source, title, subtitle, content_html, plain_text,
+          published_at, updated_at, rubric_id, genre,
+          cover_image, cover_caption, featured
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(language, slug) DO UPDATE SET
+          source = excluded.source,
+          title = excluded.title,
+          subtitle = excluded.subtitle,
+          content_html = excluded.content_html,
+          plain_text = excluded.plain_text,
+          published_at = excluded.published_at,
+          updated_at = excluded.updated_at,
+          rubric_id = excluded.rubric_id,
+          genre = excluded.genre,
+          cover_image = excluded.cover_image,
+          cover_caption = excluded.cover_caption,
+          featured = excluded.featured
+      `,
+      args: [
+        articleId,
+        article.language,
+        article.slug,
+        article.source,
+        article.title,
+        article.subtitle,
+        article.contentHtml,
+        article.plainText,
+        article.publishedAt,
+        article.updatedAt,
+        article.rubric.id,
+        article.genre,
+        article.coverImage,
+        article.coverCaption,
+        article.featured ? 1 : 0,
+      ],
+    });
+
+    await db.execute({
+      sql: 'DELETE FROM article_authors WHERE article_id = ?',
+      args: [articleId],
+    });
+
+    for (let pos = 0; pos < article.authors.length; pos++) {
+      await db.execute({
+        sql: 'INSERT INTO article_authors (article_id, author_id, position) VALUES (?, ?, ?)',
+        args: [articleId, article.authors[pos].id, pos],
+      });
+    }
+
+    await db.execute({
+      sql: 'DELETE FROM article_tags WHERE article_id = ?',
+      args: [articleId],
+    });
+
+    for (const tag of article.tags) {
+      await db.execute({
+        sql: 'INSERT INTO article_tags (article_id, tag_id) VALUES (?, ?)',
+        args: [articleId, tag.id],
+      });
+    }
+
+    if (shouldLogProgress(current, totalArticles)) {
+      const actionLabel = isExisting ? 'обновлена' : 'создана';
+      console.log(
+        `${formatProgressPrefix(current, totalArticles)} [${label}] Статья ${actionLabel} (${isExisting ? 'slug найден' : 'новый slug'}): ${article.slug}`
+      );
+    }
+  }
+  console.log(
+    `[${label}] Обработка статей завершена за ${formatDurationMs(performance.now() - articlesStart)} (${formatStatsSummary(stats)})`
+  );
+
+  console.log(
+    `${label}: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}, статей — ${articles.length} [${formatStatsSummary(stats)}] (этап: ${formatDurationMs(performance.now() - startTime)})`
+  );
+
+  return stats;
+}
+
+async function migrateToTurso(
+  articles: ParsedArticle[],
+  options: MigrationOptions
+): Promise<MigrationStats> {
+  const url = process.env.PRIVATE_TURSO_DATABASE_URL?.trim() || 'file:./local.db';
+  const authToken = process.env.PRIVATE_TURSO_AUTH_TOKEN?.trim();
+  const db = createLibsqlClient({ url, authToken }) as unknown as SqliteDb;
+  console.log(`[Turso/SQLite] Клиент: ${url}`);
+  return migrateToSqliteBackend(articles, options, db, 'Turso/SQLite');
+}
+
+async function migrateToD1(
+  articles: ParsedArticle[],
+  options: MigrationOptions
+): Promise<MigrationStats> {
+  const db = createD1Client();
+  const schemaPath = fsSync.existsSync(D1_SCHEMA_FILE) ? D1_SCHEMA_FILE : SQLITE_SCHEMA_FILE;
+  await applySqliteSchemaFile(db, schemaPath, 'Cloudflare D1');
+  return migrateToSqliteBackend(articles, options, db, 'Cloudflare D1');
+}
+
+/** Chunk size for PostgREST upserts/deletes (HTML payloads can be large). */
+const SUPABASE_WRITE_CHUNK = 100;
+const SUPABASE_ID_CHUNK = 200;
+const SUPABASE_SELECT_PAGE = 1000;
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function resolveSupabaseMigrateKey(): { key: string; source: string } {
+  const serviceRole = process.env.PRIVATE_SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (serviceRole) {
+    return { key: serviceRole, source: 'PRIVATE_SUPABASE_SERVICE_ROLE_KEY' };
+  }
+
+  const fromKey = process.env.PRIVATE_SUPABASE_KEY?.trim();
+  if (fromKey) {
+    console.warn(
+      '[Supabase] PRIVATE_SUPABASE_SERVICE_ROLE_KEY не задан — используется PRIVATE_SUPABASE_KEY. ' +
+        'После включения RLS запись, скорее всего, будет отклонена; укажите service_role.'
+    );
+    return { key: fromKey, source: 'PRIVATE_SUPABASE_KEY' };
+  }
+
+  const fromAnon = process.env.PRIVATE_SUPABASE_ANON_KEY?.trim();
+  if (fromAnon) {
+    console.warn(
+      '[Supabase] PRIVATE_SUPABASE_SERVICE_ROLE_KEY не задан — используется PRIVATE_SUPABASE_ANON_KEY. ' +
+        'После включения RLS запись, скорее всего, будет отклонена; укажите service_role.'
+    );
+    return { key: fromAnon, source: 'PRIVATE_SUPABASE_ANON_KEY' };
+  }
+
+  throw new Error(
+    'Для миграции в Supabase задайте PRIVATE_SUPABASE_SERVICE_ROLE_KEY (рекомендуется при RLS). ' +
+      'PRIVATE_SUPABASE_KEY — только для чтения в приложении.'
+  );
+}
+
+async function migrateToSupabase(
+  articles: ParsedArticle[],
+  options: MigrationOptions
+): Promise<MigrationStats> {
+  const startTime = performance.now();
+  const supabaseUrl = process.env.PRIVATE_SUPABASE_URL?.trim();
+  if (!supabaseUrl) {
+    throw new Error('В env-файле не задан PRIVATE_SUPABASE_URL');
+  }
+
+  const { key: supabaseKey, source: keySource } = resolveSupabaseMigrateKey();
+  const supabase = createSupabaseClient(supabaseUrl, supabaseKey);
+  console.log(`[Supabase] Клиент: ${supabaseUrl} (ключ: ${keySource})`);
+
+  const { uniqueRubrics, uniqueAuthors, uniqueTags } = collectUniqueEntities(articles);
+  console.log(
+    `[Supabase] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
+  );
+
+  const checkStart = performance.now();
+  const articleKey = (language: string, slug: string) => `${language}:${slug}`;
+  /** Existing DB ids by language:slug — reuse so FK links are not orphaned. */
+  const existingIdByKey = new Map<string, string>();
+  const existingRubricIdByKey = new Map<string, string>();
+  const existingAuthorIdByKey = new Map<string, string>();
+  const existingTagIdByKey = new Map<string, string>();
+
+  for (const table of [
+    { name: 'rubrics' as const, map: existingRubricIdByKey },
+    { name: 'authors' as const, map: existingAuthorIdByKey },
+    { name: 'tags' as const, map: existingTagIdByKey },
+    { name: 'articles' as const, map: existingIdByKey },
+  ]) {
+    let from = 0;
+    for (;;) {
+      const to = from + SUPABASE_SELECT_PAGE - 1;
+      const { data: rows, error } = await supabase
+        .from(table.name)
+        .select('id, language, slug')
+        .range(from, to);
+      if (error) throw error;
+      const batch = rows || [];
+      for (const row of batch) {
+        if (!row?.slug) continue;
+        table.map.set(
+          entityKey(String(row.language || 'en'), String(row.slug)),
+          String(row.id)
+        );
+      }
+      if (batch.length < SUPABASE_SELECT_PAGE) break;
+      from += SUPABASE_SELECT_PAGE;
+    }
+  }
+
+  const resolveRubricId = (e: ParsedEntity) =>
+    existingRubricIdByKey.get(entityKey(e.language, e.slug)) || e.id;
+  const resolveAuthorId = (e: ParsedAuthor) =>
+    existingAuthorIdByKey.get(entityKey(e.language, e.slug)) || e.id;
+  const resolveTagId = (e: ParsedEntity) =>
+    existingTagIdByKey.get(entityKey(e.language, e.slug)) || e.id;
+
+  const articlesToProcess = options.skipExisting
+    ? articles.filter((a) => !existingIdByKey.has(articleKey(a.language, a.slug)))
+    : articles;
+
+  /** Resolved DB id per processed article (existing row id or deterministic). */
+  const resolvedIds = articlesToProcess.map((article) => {
+    const key = articleKey(article.language, article.slug);
+    return existingIdByKey.get(key) || article.id;
+  });
+
+  const stats: MigrationStats = {
+    inserted: articles.filter((a) => !existingIdByKey.has(articleKey(a.language, a.slug))).length,
+    updated: options.skipExisting
+      ? 0
+      : articles.filter((a) => existingIdByKey.has(articleKey(a.language, a.slug))).length,
+    skipped: options.skipExisting
+      ? articles.filter((a) => existingIdByKey.has(articleKey(a.language, a.slug))).length
+      : 0,
+  };
+
+  console.log(
+    `[Supabase] Проверка language+slug завершена за ${formatDurationMs(performance.now() - checkStart)} (${formatStatsSummary(stats)})`
+  );
+
+  const dictsStart = performance.now();
+  // Upsert dictionaries with stable DB ids (do not rewrite PK on conflict).
+  for (const batch of chunkArray(
+    Array.from(uniqueRubrics.values()).map((r) => ({
+      id: resolveRubricId(r),
+      language: r.language,
+      slug: r.slug,
+      name: r.name,
+    })),
+    SUPABASE_WRITE_CHUNK
+  )) {
+    const { error: rubricsError } = await supabase
+      .from('rubrics')
+      .upsert(batch, { onConflict: 'language,slug' });
+    if (rubricsError) throw rubricsError;
+  }
+
+  for (const batch of chunkArray(
+    Array.from(uniqueAuthors.values()).map((a) => ({
+      id: resolveAuthorId(a),
+      language: a.language,
+      slug: a.slug,
+      name: a.name,
+      role: a.role,
+      bio: a.bio,
+      avatar: a.avatar,
+    })),
+    SUPABASE_WRITE_CHUNK
+  )) {
+    const { error: authorsError } = await supabase
+      .from('authors')
+      .upsert(batch, { onConflict: 'language,slug' });
+    if (authorsError) throw authorsError;
+  }
+
+  if (uniqueTags.size > 0) {
+    for (const batch of chunkArray(
+      Array.from(uniqueTags.values()).map((t) => ({
+        id: resolveTagId(t),
+        language: t.language,
+        slug: t.slug,
+        name: t.name,
+      })),
+      SUPABASE_WRITE_CHUNK
+    )) {
+      const { error: tagsError } = await supabase
+        .from('tags')
+        .upsert(batch, { onConflict: 'language,slug' });
+      if (tagsError) throw tagsError;
+    }
+  }
+  console.log(
+    `[Supabase] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
+  );
+
+  const articlesPayload = articlesToProcess.map((article, idx) => ({
+    id: resolvedIds[idx],
+    language: article.language,
+    slug: article.slug,
+    source: article.source,
+    title: article.title,
+    subtitle: article.subtitle,
+    content_html: article.contentHtml,
+    plain_text: article.plainText,
+    published_at: article.publishedAt,
+    updated_at: article.updatedAt,
+    rubric_id: resolveRubricId(article.rubric),
+    genre: article.genre,
+    cover_image: article.coverImage,
+    cover_caption: article.coverCaption,
+    featured: article.featured,
+  }));
+
+  const articlesStart = performance.now();
+  if (articlesPayload.length > 0) {
+    const batches = chunkArray(articlesPayload, SUPABASE_WRITE_CHUNK);
+    console.log(
+      `[Supabase] Запись статей (${articlesPayload.length}, батчей — ${batches.length})...`
+    );
+    for (let i = 0; i < batches.length; i++) {
+      const { error: articlesError } = await supabase
+        .from('articles')
+        .upsert(batches[i], { onConflict: 'language,slug' });
+      if (articlesError) throw articlesError;
+      if (shouldLogProgress(i + 1, batches.length)) {
+        console.log(
+          `${formatProgressPrefix(i + 1, batches.length)} [Supabase] Батч статей записан`
+        );
+      }
+    }
+  } else {
+    console.log('[Supabase] Новых или обновляемых статей нет — запись пропущена');
+  }
+  console.log(
+    `[Supabase] Этап записи статей завершён за ${formatDurationMs(performance.now() - articlesStart)}`
+  );
+
+  const linksStart = performance.now();
+  // Replace join rows for processed articles only (same pattern as Turso/Postgres).
+  if (resolvedIds.length > 0) {
+    console.log('[Supabase] Обновление связей авторов и тегов...');
+    for (const idBatch of chunkArray(resolvedIds, SUPABASE_ID_CHUNK)) {
+      const { error: delAuthorsErr } = await supabase
+        .from('article_authors')
+        .delete()
+        .in('article_id', idBatch);
+      if (delAuthorsErr) throw delAuthorsErr;
+
+      const { error: delTagsErr } = await supabase
+        .from('article_tags')
+        .delete()
+        .in('article_id', idBatch);
+      if (delTagsErr) throw delTagsErr;
+    }
+  }
+
+  const authorLinks = articlesToProcess.flatMap((article, idx) =>
+    article.authors.map((author, position) => ({
+      article_id: resolvedIds[idx],
+      author_id: resolveAuthorId(author),
+      position,
+    }))
+  );
+
+  for (const batch of chunkArray(authorLinks, SUPABASE_WRITE_CHUNK)) {
+    const { error: linkAuthorsErr } = await supabase.from('article_authors').insert(batch);
+    if (linkAuthorsErr) throw linkAuthorsErr;
+  }
+
+  const tagLinks = articlesToProcess.flatMap((article, idx) =>
+    article.tags.map((tag) => ({
+      article_id: resolvedIds[idx],
+      tag_id: resolveTagId(tag),
+    }))
+  );
+
+  for (const batch of chunkArray(tagLinks, SUPABASE_WRITE_CHUNK)) {
+    const { error: linkTagsErr } = await supabase.from('article_tags').insert(batch);
+    if (linkTagsErr) throw linkTagsErr;
+  }
+  console.log(`[Supabase] Связи обновлены за ${formatDurationMs(performance.now() - linksStart)}`);
+
+  console.log(
+    `Supabase (${supabaseUrl}): рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}, статей — ${articles.length} [${formatStatsSummary(stats)}] (этап: ${formatDurationMs(performance.now() - startTime)})`
+  );
+
+  return stats;
+}
+
+async function migrateToPostgres(
+  articles: ParsedArticle[],
+  options: MigrationOptions
+): Promise<MigrationStats> {
+  const startTime = performance.now();
+  const connectionString = process.env.PRIVATE_POSTGRES_URL?.trim();
+  if (!connectionString) {
+    throw new Error('В env-файле не задан PRIVATE_POSTGRES_URL для миграции в PostgreSQL');
+  }
+
+  const useSsl =
+    process.env.PRIVATE_POSTGRES_SSLMODE === 'require' ||
+    process.env.PRIVATE_POSTGRES_SSL === 'true' ||
+    connectionString.includes('sslmode=require');
+
+  const pool = new Pool({
+    connectionString,
+    ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+  });
+
+  const { uniqueRubrics, uniqueAuthors, uniqueTags } = collectUniqueEntities(articles);
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const schemaStart = performance.now();
+    console.log('[PostgreSQL] Применение схемы БД...');
+    await ensurePostgresSchema(client);
+    console.log(
+      `[PostgreSQL] Схема применена за ${formatDurationMs(performance.now() - schemaStart)}`
+    );
+
+    const dictsStart = performance.now();
+    console.log(
+      `[PostgreSQL] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
+    );
+
+    for (const rubric of uniqueRubrics.values()) {
+      const existing = await client.query<{ id: string }>(
+        'SELECT id FROM rubrics WHERE language = $1 AND slug = $2 LIMIT 1',
+        [rubric.language, rubric.slug]
+      );
+      const rubricId = existing.rows[0]?.id || rubric.id;
+
+      await client.query(
+        `
+          INSERT INTO rubrics (id, language, slug, name)
+          VALUES ($1, $2, $3, $4)
+          ON CONFLICT (id) DO UPDATE SET
+            language = EXCLUDED.language,
+            slug = EXCLUDED.slug,
+            name = EXCLUDED.name
+        `,
+        [rubricId, rubric.language, rubric.slug, rubric.name]
+      );
+    }
+
+    for (const author of uniqueAuthors.values()) {
+      const existing = await client.query<{ id: string }>(
+        'SELECT id FROM authors WHERE language = $1 AND slug = $2 LIMIT 1',
+        [author.language, author.slug]
+      );
+      const authorId = existing.rows[0]?.id || author.id;
+
+      await client.query(
+        `
+          INSERT INTO authors (id, language, slug, name, role, bio, avatar)
+          VALUES ($1, $2, $3, $4, $5, $6, $7)
+          ON CONFLICT (id) DO UPDATE SET
+            language = EXCLUDED.language,
+            slug = EXCLUDED.slug,
+            name = EXCLUDED.name,
+            role = CASE WHEN EXCLUDED.role != '' THEN EXCLUDED.role ELSE authors.role END,
+            bio = CASE WHEN EXCLUDED.bio != '' THEN EXCLUDED.bio ELSE authors.bio END,
+            avatar = COALESCE(EXCLUDED.avatar, authors.avatar)
+        `,
+        [
+          authorId,
+          author.language,
+          author.slug,
+          author.name,
+          author.role,
+          author.bio,
+          author.avatar,
+        ]
+      );
+    }
+
+    for (const tag of uniqueTags.values()) {
+      const existing = await client.query<{ id: string }>(
+        'SELECT id FROM tags WHERE language = $1 AND slug = $2 LIMIT 1',
+        [tag.language, tag.slug]
+      );
+      const tagId = existing.rows[0]?.id || tag.id;
+
+      await client.query(
+        `
+          INSERT INTO tags (id, language, slug, name)
+          VALUES ($1, $2, $3, $4)
+          ON CONFLICT (id) DO UPDATE SET
+            language = EXCLUDED.language,
+            slug = EXCLUDED.slug,
+            name = EXCLUDED.name
+        `,
+        [tagId, tag.language, tag.slug, tag.name]
+      );
+    }
+    console.log(
+      `[PostgreSQL] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
+    );
+
+    const articlesStart = performance.now();
+    const totalArticles = articles.length;
+    const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0 };
+    console.log(
+      `[PostgreSQL] Миграция статей: всего ${totalArticles}${options.skipExisting ? ' (режим --skip-existing включён)' : ''}`
+    );
+
+    for (let i = 0; i < totalArticles; i++) {
+      const article = articles[i];
+      const current = i + 1;
+
+      const existingArticle = await client.query<{ id: string }>(
+        'SELECT id FROM articles WHERE language = $1 AND slug = $2 LIMIT 1',
+        [article.language, article.slug]
+      );
+      const isExisting = existingArticle.rows.length > 0;
+
+      if (isExisting && options.skipExisting) {
+        stats.skipped += 1;
+        if (shouldLogProgress(current, totalArticles)) {
+          console.log(
+            `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+          );
+        }
+        continue;
+      }
+
+      const articleId = isExisting ? existingArticle.rows[0].id : article.id;
+      if (isExisting) {
+        stats.updated += 1;
+      } else {
+        stats.inserted += 1;
+      }
+
+      await client.query(
+        `
+          INSERT INTO articles (
+            id, language, slug, source, title, subtitle, content_html, plain_text,
+            published_at, updated_at, rubric_id, genre,
+            cover_image, cover_caption, featured
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+          ON CONFLICT (language, slug) DO UPDATE SET
+            source = EXCLUDED.source,
+            title = EXCLUDED.title,
+            subtitle = EXCLUDED.subtitle,
+            content_html = EXCLUDED.content_html,
+            plain_text = EXCLUDED.plain_text,
+            published_at = EXCLUDED.published_at,
+            updated_at = EXCLUDED.updated_at,
+            rubric_id = EXCLUDED.rubric_id,
+            genre = EXCLUDED.genre,
+            cover_image = EXCLUDED.cover_image,
+            cover_caption = EXCLUDED.cover_caption,
+            featured = EXCLUDED.featured
+        `,
+        [
+          articleId,
+          article.language,
+          article.slug,
+          article.source,
+          article.title,
+          article.subtitle,
+          article.contentHtml,
+          article.plainText,
+          article.publishedAt,
+          article.updatedAt,
+          article.rubric.id,
+          article.genre,
+          article.coverImage,
+          article.coverCaption,
+          article.featured,
+        ]
+      );
+
+      await client.query('DELETE FROM article_authors WHERE article_id = $1', [articleId]);
+      for (let pos = 0; pos < article.authors.length; pos++) {
+        await client.query(
+          'INSERT INTO article_authors (article_id, author_id, position) VALUES ($1, $2, $3)',
+          [articleId, article.authors[pos].id, pos]
+        );
+      }
+
+      await client.query('DELETE FROM article_tags WHERE article_id = $1', [articleId]);
+      for (const tag of article.tags) {
+        await client.query('INSERT INTO article_tags (article_id, tag_id) VALUES ($1, $2)', [
+          articleId,
+          tag.id,
+        ]);
+      }
+
+      if (shouldLogProgress(current, totalArticles)) {
+        const statusText = isExisting ? 'обновлена (slug найден)' : 'создана (новый slug)';
+        console.log(
+          `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Статья ${statusText}: ${article.slug}`
+        );
+      }
+    }
+    console.log(
+      `[PostgreSQL] Обработка статей завершена за ${formatDurationMs(performance.now() - articlesStart)} (${formatStatsSummary(stats)})`
+    );
+
+    const commitStart = performance.now();
+    await client.query('COMMIT');
+    console.log(
+      `[PostgreSQL] Транзакция зафиксирована за ${formatDurationMs(performance.now() - commitStart)}`
+    );
+
+    console.log(
+      `PostgreSQL: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}, статей — ${articles.length} [${formatStatsSummary(stats)}] (этап: ${formatDurationMs(performance.now() - startTime)})`
+    );
+
+    return stats;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+    await pool.end();
+  }
+}
+
+async function main() {
+  const totalStart = performance.now();
+  const target = (process.env.PUBLIC_DATA_SOURCE || 'd1').toLowerCase();
+  const options: MigrationOptions = {
+    skipExisting: shouldSkipExistingArticles(),
+  };
+
+  const articles = await readMarkdownArticles();
+
+  const targetStart = performance.now();
+  let stats: MigrationStats;
+
+  if (target === 'postgres' || target === 'postgresql' || target === 'pg') {
+    stats = await migrateToPostgres(articles, options);
+  } else if (target === 'supabase') {
+    stats = await migrateToSupabase(articles, options);
+  } else if (target === 'turso' || target === 'sqlite') {
+    stats = await migrateToTurso(articles, options);
+  } else if (target === 'd1' || target === 'cloudflare-d1' || target === 'cloudflare_d1') {
+    stats = await migrateToD1(articles, options);
+  } else {
+    throw new Error(`Неподдерживаемый PUBLIC_DATA_SOURCE для миграции: ${target}`);
+  }
+
+  console.log(
+    `Миграция (${target}) завершена за ${formatDurationMs(performance.now() - targetStart)} [${formatStatsSummary(stats)}]. Общее время: ${formatDurationMs(performance.now() - totalStart)}`
+  );
+}
+
+main().catch((err) => {
+  console.error('Ошибка миграции:', err);
+  process.exit(1);
+});

@@ -1,0 +1,105 @@
+---
+import { getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+import { homeHref, localeHref } from '@/lib/site';
+
+interface Props {
+  locale: LocaleCode;
+}
+
+const { locale } = Astro.props;
+const ui = getLocaleConfig(locale).ui;
+---
+
+<script is:inline define:vars={{ locale }}>
+  try {
+    localStorage.setItem('astronews-locale', locale);
+  } catch {
+    /* ignore quota / private mode */
+  }
+</script>
+
+<section class="error-404" aria-labelledby="error-404-heading">
+  <p class="error-404__kicker" data-i18n="error.404.kicker">
+    {ui['error.404.kicker']}
+  </p>
+  <h1 id="error-404-heading" class="error-404__heading" data-i18n="error.404.heading">
+    {ui['error.404.heading']}
+  </h1>
+  <p class="error-404__body" data-i18n="error.404.body">
+    {ui['error.404.body']}
+  </p>
+  <nav class="error-404__actions" aria-label={ui['error.404.title']}>
+    <a href={homeHref(locale)} class="error-404__link" data-i18n="error.404.home" data-locale-home>
+      {ui['error.404.home']}
+    </a>
+    <a
+      href={localeHref(locale, 'search')}
+      class="error-404__link"
+      data-i18n="error.404.search"
+      data-locale-path="search"
+    >
+      {ui['error.404.search']}
+    </a>
+    <a
+      href={localeHref(locale, 'archive')}
+      class="error-404__link"
+      data-i18n="error.404.archive"
+      data-locale-path="archive"
+    >
+      {ui['error.404.archive']}
+    </a>
+  </nav>
+</section>
+
+<style>
+  .error-404 {
+    max-width: 36rem;
+    margin: 2.5rem auto 4rem;
+    padding: 0 0.25rem;
+  }
+
+  .error-404__kicker {
+    margin: 0 0 0.65rem;
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+
+  .error-404__heading {
+    margin: 0 0 0.85rem;
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 4vw, 2.75rem);
+    line-height: 1.15;
+  }
+
+  .error-404__body {
+    margin: 0 0 1.75rem;
+    font-size: 1.05rem;
+    line-height: 1.55;
+    color: var(--text-secondary);
+  }
+
+  .error-404__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
+  }
+
+  .error-404__link {
+    font-family: var(--font-sans);
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    text-decoration: none;
+    border-bottom: 1px solid var(--border-strong);
+    padding-bottom: 0.1rem;
+  }
+
+  .error-404__link:hover {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+</style>

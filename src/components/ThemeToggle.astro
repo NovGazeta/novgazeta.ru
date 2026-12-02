@@ -1,0 +1,195 @@
+---
+import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+
+interface Props {
+  locale?: LocaleCode;
+}
+
+const { locale: localeProp } = Astro.props;
+const locale = localeProp ?? getDefaultLocale();
+const ui = getLocaleConfig(locale).ui;
+---
+
+<button
+  type="button"
+  class="theme-toggle"
+  data-theme-toggle
+  aria-label={ui['theme.toggle']}
+  title={ui['theme.toggle']}
+>
+  <svg
+    class="theme-toggle__icon theme-toggle__icon--sun"
+    viewBox="0 0 24 24"
+    width="15"
+    height="15"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <circle cx="12" cy="12" r="4" />
+    <path d="M12 2v2" />
+    <path d="M12 20v2" />
+    <path d="m4.93 4.93 1.41 1.41" />
+    <path d="m17.66 17.66 1.41 1.41" />
+    <path d="M2 12h2" />
+    <path d="M20 12h2" />
+    <path d="m6.34 17.66-1.41 1.41" />
+    <path d="m19.07 4.93-1.41 1.41" />
+  </svg>
+
+  <svg
+    class="theme-toggle__icon theme-toggle__icon--moon"
+    viewBox="0 0 24 24"
+    width="15"
+    height="15"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+  </svg>
+</button>
+
+<script is:inline>
+  (() => {
+    const STORAGE_KEY = 'theme';
+
+    function resolveLocale() {
+      if (typeof window.__astronewsResolveLocale === 'function') {
+        return window.__astronewsResolveLocale();
+      }
+      return document.documentElement.getAttribute('data-locale') || 'en';
+    }
+
+    function uiText(key, fallback) {
+      const locale = resolveLocale();
+      const value = window.__ASTRONEWS_I18N__?.locales?.[locale]?.ui?.[key];
+      return typeof value === 'string' && value ? value : fallback;
+    }
+
+    function getPreferredTheme() {
+      try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved === 'light' || saved === 'dark') return saved;
+      } catch {
+        // ignore storage errors
+      }
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        ? 'dark'
+        : 'light';
+    }
+
+    function currentTheme() {
+      const attr = document.documentElement.getAttribute('data-theme');
+      if (attr === 'dark' || attr === 'light') return attr;
+      return getPreferredTheme();
+    }
+
+    function syncButtons(theme) {
+      const nextLabel =
+        theme === 'dark'
+          ? uiText('theme.toLight', 'Switch to light theme')
+          : uiText('theme.toDark', 'Switch to dark theme');
+      document.querySelectorAll('[data-theme-toggle]').forEach((btn) => {
+        btn.setAttribute('aria-label', nextLabel);
+        btn.setAttribute('title', nextLabel);
+        btn.setAttribute('aria-pressed', String(theme === 'dark'));
+      });
+    }
+
+    function applyTheme(theme, persist = false) {
+      const resolved = theme === 'dark' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', resolved);
+      if (persist) {
+        try {
+          localStorage.setItem(STORAGE_KEY, resolved);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      syncButtons(resolved);
+    }
+
+    applyTheme(getPreferredTheme(), false);
+
+    if (!window.__monographThemeBound) {
+      window.__monographThemeBound = true;
+
+      document.addEventListener('click', (event) => {
+        const toggle = event.target.closest('[data-theme-toggle]');
+        if (!toggle) return;
+        applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+      });
+
+      document.addEventListener('astro:after-swap', () => {
+        applyTheme(getPreferredTheme(), false);
+      });
+
+      // Labels only — keep the theme already on <html data-theme>.
+      document.addEventListener('astronews:locale', () => {
+        syncButtons(currentTheme());
+      });
+    }
+  })();
+</script>
+
+<style>
+  .theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    flex-shrink: 0;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    transition:
+      color 0.18s ease,
+      border-color 0.18s ease,
+      background-color 0.18s ease,
+      transform 0.18s ease;
+  }
+
+  .theme-toggle:hover {
+    color: var(--accent);
+    border-color: var(--border-strong);
+    background: var(--bg-page);
+  }
+
+  .theme-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .theme-toggle__icon {
+    transition:
+      transform 0.25s ease,
+      opacity 0.2s ease;
+  }
+
+  :root[data-theme='light'] .theme-toggle__icon--sun,
+  :root:not([data-theme='dark']) .theme-toggle__icon--sun {
+    display: none;
+  }
+
+  :root[data-theme='dark'] .theme-toggle__icon--moon {
+    display: none;
+  }
+
+  .theme-toggle:hover .theme-toggle__icon--sun {
+    transform: rotate(35deg);
+  }
+
+  .theme-toggle:hover .theme-toggle__icon--moon {
+    transform: rotate(-15deg);
+  }
+</style>

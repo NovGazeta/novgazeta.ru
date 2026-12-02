@@ -1,0 +1,601 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import AuthorAvatar from '@/components/AuthorAvatar.astro';
+import CoverImage from '@/components/CoverImage.astro';
+import ArticleToc from '@/components/ArticleToc.astro';
+import CommunityActions from '@/components/CommunityActions.astro';
+import RelatedArticles from '@/components/RelatedArticles.astro';
+import { getDataProvider } from '@/lib/db';
+import {
+  enhanceArticleHtml,
+  formatReadingTime,
+  shouldShowToc,
+  stripDuplicateLeadContent,
+} from '@/lib/reading';
+import { pickRelatedArticles } from '@/lib/related';
+import { formatDateLong, getLocaleConfig, isLocaleCode } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import {
+  absoluteUrl,
+  articleHref,
+  formatPageTitle,
+  homeHref,
+  localeHref,
+  showArticleSource,
+} from '@/lib/site';
+import type { Article } from '@/lib/types';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const ui = getLocaleConfig(locale).ui;
+
+const rawSlug = Astro.params.slug;
+const slug = (Array.isArray(rawSlug) ? rawSlug.join('/') : rawSlug || '').replace(/^\/+|\/+$/g, '');
+
+if (!slug) {
+  return Astro.redirect('/');
+}
+
+const provider = getDataProvider();
+const article = await provider.getArticleBySlug(slug, locale);
+
+if (!article) {
+  Astro.locals.forcedLocale = locale;
+  return Astro.rewrite('/404');
+}
+
+if (article.language !== locale && isLocaleCode(article.language)) {
+  return Astro.redirect(articleHref(article), 301);
+}
+
+const publishedIso = article.publishedAt.toISOString();
+const formattedDate = formatDateLong(locale, article.publishedAt);
+
+const updatedIso = article.updatedAt ? article.updatedAt.toISOString() : null;
+const updatedDate = article.updatedAt ? formatDateLong(locale, article.updatedAt) : null;
+
+const authorsList =
+  article.authors && article.authors.length > 0 ? article.authors : [article.author];
+
+const relatedArticles: Article[] = [];
+const candidateMap = new Map<string, Article>();
+
+const rubricPayload = await provider.getArticlesByRubric(article.rubric.slug, 1, 12, locale);
+for (const item of rubricPayload?.result.items ?? []) {
+  candidateMap.set(item.id, item);
+}
+
+const primaryTag = article.tags[0];
+if (primaryTag) {
+  const tagPayload = await provider.getArticlesByTag(primaryTag.slug, 1, 12, locale);
+  for (const item of tagPayload?.result.items ?? []) {
+    candidateMap.set(item.id, item);
+  }
+}
+
+relatedArticles.push(...pickRelatedArticles(article, [...candidateMap.values()], 3));
+
+const shareUrl = absoluteUrl(articleHref(article));
+
+const enhanced = enhanceArticleHtml(
+  stripDuplicateLeadContent(article.contentHtml, article.title, article.subtitle)
+);
+const readingLabel = formatReadingTime(locale, enhanced.readingMinutes);
+const showToc = shouldShowToc(enhanced.headings);
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, article.title)}
+  description={article.subtitle || article.title}
+  image={article.coverImage}
+  article={article}
+>
+  <script is:inline define:vars={{ locale }}>
+    try {
+      localStorage.setItem('astronews-locale', locale);
+    } catch {
+      /* ignore quota / private mode */
+    }
+  </script>
+  <article class="article-page">
+    <div class="article-view">
+      <header class="article-view__header">
+        <div class="article-view__meta">
+          {article.breaking && (
+            <span class="article-view__breaking" data-i18n="article.breaking">
+              {ui['article.breaking']}
+            </span>
+          )}
+          <a href={localeHref(locale, 'rubric', article.rubric.slug)} class="article-view__rubric">
+            {article.rubric.name}
+          </a>
+          {article.genre && (
+            <>
+              <span aria-hidden="true">/</span>
+              <span class="article-view__genre">{article.genre}</span>
+            </>
+          )}
+          <span aria-hidden="true">•</span>
+          <time datetime={publishedIso} data-i18n-date={publishedIso}>
+            {formattedDate}
+          </time>
+          {updatedIso && updatedDate ? (
+            <span class="article-view__updated">
+              (<span data-i18n="article.updated">{ui['article.updated']}</span>{' '}
+              <time datetime={updatedIso} data-i18n-date={updatedIso}>
+                {updatedDate}
+              </time>
+              )
+            </span>
+          ) : null}
+          <span aria-hidden="true">•</span>
+          <span
+            class="article-view__reading"
+            data-i18n-plural="reading.minutes"
+            data-count={enhanced.readingMinutes}
+          >
+            {readingLabel}
+          </span>
+        </div>
+
+        <h1 class="article-view__title">{article.title}</h1>
+
+        {article.subtitle && <p class="article-view__subtitle">{article.subtitle}</p>}
+
+        <div class="article-view__byline">
+          {authorsList?.length > 1 ? (
+            <span class="article-view__byline-label" data-i18n="article.authorsLabel">
+              {ui['article.authorsLabel']}
+            </span>
+          ) : (
+            <span class="article-view__byline-label" data-i18n="article.authorLabel">
+              {ui['article.authorLabel']}
+            </span>
+          )}
+          <div class="article-view__authors">
+            {authorsList.map((author, index) => (
+              <>
+                <span class="article-view__author">
+                  <a
+                    href={localeHref(locale, 'author', author.slug)}
+                    class="article-view__author-link"
+                  >
+                    {author.name}
+                  </a>
+                  {author.role?.trim() ? (
+                    <span class="article-view__author-role">, {author.role.trim()}</span>
+                  ) : null}
+                </span>
+                {index < authorsList.length - 1 && (
+                  <span class="article-view__author-sep"> / </span>
+                )}
+              </>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      {article.coverImage && (
+        <figure class="article-view__cover">
+          <CoverImage
+            src={article.coverImage}
+            alt={article.coverCaption || article.title}
+            width={1400}
+            height={875}
+            priority
+            sizes="(max-width: 960px) 100vw, 1180px"
+          />
+          {article.coverCaption && <figcaption>{article.coverCaption}</figcaption>}
+        </figure>
+      )}
+
+      {showToc && <ArticleToc headings={enhanced.headings} locale={locale} />}
+
+      <div
+        class="article-view__content"
+        aria-label={ui['article.contentAria']}
+        data-i18n-attr="aria-label:article.contentAria"
+        set:html={enhanced.html}
+      />
+
+      <footer class="article-view__footer">
+        <CommunityActions
+          language={article.language}
+          slug={article.slug}
+          title={article.title}
+          subtitle={article.subtitle}
+          rubricName={article.rubric.name}
+          shareUrl={shareUrl}
+        />
+
+        {article.tags.length > 0 && (
+          <div class="article-view__tags-block">
+            <div class="article-view__block-label" data-i18n="article.tags">
+              {ui['article.tags']}
+            </div>
+            <ul class="article-view__tags">
+              {article.tags.map((tag) => (
+                <li>
+                  <a href={localeHref(locale, 'tag', tag.slug)} class="article-view__tag">
+                    #{tag.name}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {showArticleSource() && article.source && (
+          <div class="article-view__source-block">
+            <div class="article-view__block-label" data-i18n="source.label">
+              {ui['source.label']}
+            </div>
+            <a
+              href={article.source}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="article-view__source-link"
+            >
+              {article.source} ↗
+            </a>
+          </div>
+        )}
+
+        <div class="article-view__authors-cards">
+          {authorsList.map((author) => (
+            <div class="author-box">
+              {author.avatar && (
+                <AuthorAvatar
+                  src={author.avatar}
+                  alt={author.name}
+                  size={56}
+                  class="author-box__avatar"
+                  loading="eager"
+                />
+              )}
+              <div>
+                <div class="author-box__label" data-i18n="article.author">
+                  {ui['article.author']}
+                </div>
+                <a href={localeHref(locale, 'author', author.slug)} class="author-box__name">
+                  {author.name}
+                </a>
+                {author.role && <div class="author-box__role">{author.role}</div>}
+                {author.bio && <p class="author-box__bio">{author.bio}</p>}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <a
+          href={homeHref(locale)}
+          class="back-link"
+          data-i18n="article.backLatest"
+          data-locale-home
+        >
+          {ui['article.backLatest']}
+        </a>
+
+        <p class="print-only print-source">
+          <span class="print-source__label" data-i18n="article.printSource">
+            {ui['article.printSource']}
+          </span>{' '}
+          {shareUrl}
+        </p>
+      </footer>
+    </div>
+
+    <RelatedArticles articles={relatedArticles} locale={locale} />
+  </article>
+</BaseLayout>
+
+<style>
+  .article-page {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .article-view {
+    max-width: 780px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .article-view__header {
+    padding-bottom: 1.5rem;
+    margin-bottom: 1.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .article-view__meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    margin-bottom: 0.85rem;
+  }
+
+  .article-view__breaking {
+    color: var(--bg-page);
+    background: var(--text-primary);
+    padding: 0.12rem 0.4rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+  }
+
+  .article-view__rubric {
+    color: var(--accent);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .article-view__rubric:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .article-view__genre {
+    font-weight: 500;
+  }
+
+  .article-view__reading {
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .article-view__content :global(h2[id]),
+  .article-view__content :global(h3[id]) {
+    scroll-margin-top: 1.25rem;
+  }
+
+  .article-view__title {
+    margin: 0 0 0.85rem;
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 4.5vw, 3.1rem);
+    font-weight: 900;
+    line-height: 1.12;
+  }
+
+  .article-view__subtitle {
+    margin: 0 0 1.25rem;
+    font-size: 1.2rem;
+    line-height: 1.48;
+    color: var(--text-secondary);
+    font-style: italic;
+  }
+
+  .article-view__byline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem;
+    font-family: var(--font-sans);
+    font-size: 0.92rem;
+  }
+
+  .article-view__byline-label {
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .article-view__author {
+    display: inline;
+  }
+
+  .article-view__author-link {
+    font-weight: 600;
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .article-view__author-link:hover {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .article-view__author-role {
+    color: var(--text-secondary);
+    font-weight: 400;
+  }
+
+  .article-view__author-sep {
+    color: var(--text-secondary);
+  }
+
+  .article-view__cover {
+    margin: 0 0 2rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .article-view__cover img {
+    display: block;
+    width: 100%;
+    max-height: 520px;
+    object-fit: cover;
+  }
+
+  .article-view__cover figcaption {
+    padding: 0.55rem 0.85rem;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    border-top: 1px solid var(--border);
+  }
+
+  .article-view__content {
+    font-size: 1.08rem;
+    line-height: 1.75;
+  }
+
+  .article-view__content :global(h2),
+  .article-view__content :global(h3) {
+    font-family: var(--font-display);
+    margin: 2rem 0 0.75rem;
+    line-height: 1.25;
+  }
+
+  .article-view__content :global(blockquote) {
+    margin: 1.75rem 0;
+    padding: 0.25rem 0 0.25rem 1.25rem;
+    border-left: 3px solid var(--accent);
+    font-style: italic;
+    color: var(--text-secondary);
+  }
+
+  .article-view__content :global(figure) {
+    margin: 1.75rem 0;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .article-view__content :global(figure img) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .article-view__content :global(figcaption) {
+    padding: 0.45rem 0.75rem;
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+    border-top: 1px solid var(--border);
+  }
+
+  .article-view__footer {
+    margin-top: 3rem;
+    padding-top: 1.75rem;
+    border-top: 2px solid var(--border-strong);
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+  }
+
+  .article-view__block-label {
+    font-family: var(--font-sans);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    margin-bottom: 0.5rem;
+  }
+
+  .article-view__tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+  }
+
+  .article-view__tag {
+    display: inline-block;
+    padding: 0.2rem 0.55rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .article-view__tag:hover {
+    color: var(--accent);
+    border-color: var(--border-strong);
+  }
+
+  .article-view__source-link {
+    font-family: var(--font-sans);
+    font-size: 0.88rem;
+    color: var(--accent);
+    word-break: break-all;
+    text-decoration: none;
+  }
+
+  .article-view__source-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .article-view__authors-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+
+  .author-box {
+    display: flex;
+    gap: 1rem;
+    align-items: flex-start;
+    padding: 1.15rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+
+  .author-box__avatar {
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .author-box__label {
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-secondary);
+  }
+
+  .author-box__name {
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    text-decoration: none;
+  }
+
+  .author-box__role {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    color: var(--accent);
+    margin-top: 0.15rem;
+  }
+
+  .author-box__bio {
+    margin: 0.4rem 0 0;
+    font-size: 0.92rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+  }
+
+  .back-link {
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    color: var(--text-primary);
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  .back-link:hover {
+    color: var(--accent);
+  }
+</style>

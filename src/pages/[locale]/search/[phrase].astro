@@ -1,0 +1,131 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import ArticleCard from '@/components/ArticleCard.astro';
+import Pagination from '@/components/Pagination.astro';
+import SearchEmptyState from '@/components/SearchEmptyState.astro';
+import SearchForm from '@/components/SearchForm.astro';
+import { getDataProvider } from '@/lib/db';
+import { fillUiTemplate, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { getAdjacentPageUrls } from '@/lib/pagination';
+import type { Article, RubricWithCount, TagWithCount } from '@/lib/types';
+import { formatPageTitle, getSiteName, searchHref } from '@/lib/site';
+
+const PAGE_SIZE = 12;
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const rawPhrase = Astro.params.phrase ?? '';
+let decodedPhrase: string;
+try {
+  decodedPhrase = decodeURIComponent(rawPhrase);
+} catch {
+  decodedPhrase = rawPhrase;
+}
+
+const query = decodedPhrase.trim().replace(/\s+/g, ' ');
+
+if (!query) {
+  return Astro.redirect(searchHref(locale));
+}
+
+const provider = getDataProvider();
+const ui = getLocaleConfig(locale).ui;
+const siteName = getSiteName(locale);
+const paginated = await provider.searchArticlesPaginated(query, 1, PAGE_SIZE, locale);
+const searchBase = searchHref(locale, query);
+const { prevUrl, nextUrl } = getAdjacentPageUrls(
+  paginated.page,
+  paginated.totalPages,
+  searchBase,
+  searchBase
+);
+
+let emptyTags: TagWithCount[] = [];
+let emptyRubrics: RubricWithCount[] = [];
+let emptyLatest: Article[] = [];
+
+if (paginated.items.length === 0) {
+  const [tags, rubrics, latest] = await Promise.all([
+    provider.getTagsWithCount(locale),
+    provider.getRubricsWithCount(locale),
+    provider.getLatestArticles(1, 3, locale),
+  ]);
+  emptyTags = tags;
+  emptyRubrics = rubrics;
+  emptyLatest = latest.items;
+}
+
+const heading =
+  fillUiTemplate(locale, 'search.resultsHeading', { query, count: paginated.total }) ||
+  `Search: ${query} (${paginated.total})`;
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, `Search: ${query}`)}
+  description={`Search results for “${query}” in ${siteName}.`}
+  noindex
+  prevUrl={prevUrl}
+  nextUrl={nextUrl}
+>
+  <section
+    class="search-articles"
+    aria-label={ui['search.resultsAria']}
+    data-i18n-attr="aria-label:search.resultsAria"
+  >
+    <h1
+      class="search-articles__heading"
+      data-i18n-template="search.resultsHeading"
+      data-i18n-vars={JSON.stringify({ query, count: paginated.total })}
+    >
+      {heading}
+    </h1>
+
+    <SearchForm locale={locale} query={query} id="search-results-q" />
+
+    {paginated.items.length === 0 ? (
+      <SearchEmptyState
+        locale={locale}
+        query={query}
+        tags={emptyTags}
+        rubrics={emptyRubrics}
+        latest={emptyLatest}
+      />
+    ) : (
+      <>
+        <div class="search-articles__grid">
+          {paginated.items.map((article) => (
+            <ArticleCard article={article} />
+          ))}
+        </div>
+
+        <Pagination
+          currentPage={paginated.page}
+          totalPages={paginated.totalPages}
+          baseUrl={searchBase}
+          firstPageUrl={searchBase}
+        />
+      </>
+    )}
+  </section>
+</BaseLayout>
+
+<style>
+  .search-articles__heading {
+    margin: 0 0 1.25rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 2px solid var(--border-strong);
+    font-family: var(--font-display);
+    font-size: clamp(1.45rem, 3vw, 1.85rem);
+  }
+
+  .search-articles__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 1.5rem;
+  }
+</style>

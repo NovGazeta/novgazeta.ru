@@ -1,0 +1,12 @@
+---
+import LocaleRedirect from '@/components/LocaleRedirect.astro';
+
+const rawSlug = Astro.params.slug;
+const slugPath = (Array.isArray(rawSlug) ? rawSlug.join('/') : rawSlug || '').replace(
+  /^\/+|\/+$/g,
+  ''
+);
+const path = slugPath ? `rubric/${slugPath}` : 'rubrics';
+---
+
+<LocaleRedirect path={path} />

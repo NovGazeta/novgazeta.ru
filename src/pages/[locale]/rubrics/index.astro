@@ -1,0 +1,142 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { getDataProvider } from '@/lib/db';
+import { formatUiPlural, getLocaleConfig } from '@/lib/i18n';
+import { parseLocaleParam } from '@/lib/localizedPages';
+import { formatPageTitle, localeHref } from '@/lib/site';
+
+const locale = parseLocaleParam(Astro.params.locale);
+if (!locale) {
+  return Astro.redirect('/');
+}
+
+const provider = getDataProvider();
+const rubrics = await provider.getRubricsWithCount(locale);
+const totalArticles = rubrics.reduce((sum, r) => sum + r.count, 0);
+const ui = getLocaleConfig(locale).ui;
+---
+
+<BaseLayout
+  locale={locale}
+  title={formatPageTitle(locale, ui['rubrics.pageTitle'])}
+  description={ui['rubrics.pageDescription']}
+>
+  <header class="directory-header">
+    <div class="directory-header__kicker" data-i18n="rubrics.kicker">
+      {ui['rubrics.kicker']}
+    </div>
+    <h1 class="directory-header__title" data-i18n="rubrics.heading">
+      {ui['rubrics.heading']}
+    </h1>
+    <p class="directory-header__summary">
+      <span data-i18n="rubrics.totalLabel">{ui['rubrics.totalLabel']}</span>{' '}
+      <strong>{rubrics.length}</strong>
+      {' · '}
+      <span data-i18n="rubrics.materialsLabel">{ui['rubrics.materialsLabel']}</span>{' '}
+      <strong>{totalArticles}</strong>
+    </p>
+  </header>
+
+  {rubrics.length === 0 ? (
+    <p data-i18n="rubrics.empty">{ui['rubrics.empty']}</p>
+  ) : (
+    <nav
+      class="rubrics-grid"
+      aria-label={ui['rubrics.listAria']}
+      data-i18n-attr="aria-label:rubrics.listAria"
+    >
+      {rubrics.map((rubric) => (
+        <a href={localeHref(locale, 'rubric', rubric.slug)} class="rubric-card">
+          <span class="rubric-card__name">{rubric.name}</span>
+          <span
+            class="rubric-card__count"
+            data-i18n-plural="common.articles"
+            data-count={rubric.count}
+          >
+            {formatUiPlural(locale, 'common.articles', rubric.count)}
+          </span>
+          <span class="rubric-card__cta" data-i18n="rubrics.open">
+            {ui['rubrics.open']}
+          </span>
+        </a>
+      ))}
+    </nav>
+  )}
+</BaseLayout>
+
+<style>
+  .directory-header {
+    padding-bottom: 1rem;
+    margin-bottom: 2rem;
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .directory-header__kicker {
+    font-family: var(--font-sans);
+    font-size: 0.78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--accent);
+    margin-bottom: 0.35rem;
+  }
+
+  .directory-header__title {
+    margin: 0 0 0.45rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.85rem, 3.8vw, 2.6rem);
+  }
+
+  .directory-header__summary {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+  }
+
+  .rubrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 1.25rem;
+  }
+
+  .rubric-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 1.3rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    text-decoration: none;
+    transition:
+      border-color 0.2s ease,
+      transform 0.2s ease;
+  }
+
+  .rubric-card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-2px);
+  }
+
+  .rubric-card__name {
+    font-family: var(--font-display);
+    font-size: 1.35rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  .rubric-card__count {
+    font-family: var(--font-sans);
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+  }
+
+  .rubric-card__cta {
+    margin-top: 0.5rem;
+    font-family: var(--font-sans);
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+</style>
