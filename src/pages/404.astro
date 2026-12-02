@@ -2,8 +2,10 @@
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import Error404 from '@/components/Error404.astro';
 import { localeCodes } from '@/config';
+import { markdownResponse } from '@/lib/acceptNegotiation';
 import { getLocaleConfig, isLocaleCode, type LocaleCode } from '@/lib/i18n';
 import { localeFromAcceptLanguage } from '@/lib/localizedPages';
+import { buildNotFoundMarkdown } from '@/lib/markdownViews';
 import { formatPageTitle } from '@/lib/site';
 
 Astro.response.status = 404;
@@ -21,6 +23,11 @@ const locale =
   localeCodes[0];
 
 const ui = getLocaleConfig(locale).ui;
+const publicPath = Astro.locals.publicPathname || Astro.url.pathname;
+
+if (Astro.locals.prefersMarkdown) {
+  return markdownResponse(buildNotFoundMarkdown(locale, publicPath), { status: 404 });
+}
 ---
 
 <BaseLayout

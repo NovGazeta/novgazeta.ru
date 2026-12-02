@@ -6,6 +6,8 @@ declare namespace App {
     forcedLocale?: import('@/lib/i18n').LocaleCode;
     /** Browser pathname before monolingual locale rewrite (e.g. `/archive`). */
     publicPathname?: string;
+    /** Set by middleware when Accept prefers text/markdown over text/html. */
+    prefersMarkdown?: boolean;
   }
 }
 

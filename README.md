@@ -123,6 +123,17 @@ Site overview for AI agents per the [llms.txt](https://llmstxt.org/) v2.1 propos
 
 Implementation: [`src/pages/llms.txt.ts`](src/pages/llms.txt.ts) + [`src/lib/llmsTxt.ts`](src/lib/llmsTxt.ts).
 
+## Markdown negotiation (`Accept: text/markdown`)
+
+Document routes (home, articles, about/support, taxonomy, archive, 404) honor [Accept: text/markdown](https://acceptmarkdown.com/): the same URL returns Markdown with `Content-Type: text/markdown; charset=utf-8` and `Vary: Accept`. Browsers still get HTML. Unsupported-only Accept → `406`.
+
+```bash
+curl -sI -H "Accept: text/markdown" https://example.com/
+curl -s  -H "Accept: text/markdown" https://example.com/articles/2026/03/slug
+```
+
+Implementation: [`src/middleware.ts`](src/middleware.ts) + [`src/lib/acceptNegotiation.ts`](src/lib/acceptNegotiation.ts) + [`src/lib/markdownViews.ts`](src/lib/markdownViews.ts).
+
 ## Search for Agents (`/.well-known/search`)
 
 Self-hosted analog of [Cloudflare Search for Agents](https://developers.cloudflare.com/ai-search/how-to/search-for-agents/): AI agents can discover a search API on the site and retrieve relevant article passages as **Markdown** (not an AI-generated answer).
