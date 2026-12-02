@@ -3,6 +3,7 @@ import {
   PUBLIC_EDITORIAL_EMAIL,
   PUBLIC_NEWSLETTER_URL,
   PUBLIC_SHOW_ARTICLE_SOURCE,
+  PUBLIC_SITE_DESCRIPTION,
   PUBLIC_SITE_NAME,
   PUBLIC_SITE_URL,
   PUBLIC_TELEGRAM_URL,
@@ -10,6 +11,7 @@ import {
 import { sharedSiteConfig } from '@/config';
 import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
 import { isLiveEmail, isLivePublicUrl } from '@/lib/liveUrl';
+import pkg from '@/lib/pkg';
 
 export { isLiveEmail, isLivePublicUrl } from '@/lib/liveUrl';
 export {
@@ -22,10 +24,42 @@ export {
   toPublicPathname,
 } from '@/lib/localePaths';
 
+const FALLBACK_SITE_NAME = 'Astro Herald';
+const FALLBACK_SITE_DESCRIPTION = 'Independent newspaper';
+
 export function getSiteName(locale: LocaleCode = getDefaultLocale()): string {
   const fromEnv = PUBLIC_SITE_NAME?.trim();
   if (fromEnv) return fromEnv;
-  return getLocaleConfig(locale).siteName;
+
+  const fromLocale = getLocaleConfig(locale).siteName?.trim();
+  if (fromLocale) return fromLocale;
+
+  const fromPkg = typeof pkg.title === 'string' ? pkg.title.trim() : '';
+  if (fromPkg) return fromPkg;
+
+  return FALLBACK_SITE_NAME;
+}
+
+/** True when masthead description is forced by env (not per-locale). */
+export function hasSiteDescriptionOverride(): boolean {
+  return Boolean(PUBLIC_SITE_DESCRIPTION?.trim());
+}
+
+/**
+ * Masthead tagline (top-left).
+ * `PUBLIC_SITE_DESCRIPTION` → locale `tagline` → `package.json` description → fallback.
+ */
+export function getSiteDescription(locale: LocaleCode = getDefaultLocale()): string {
+  const fromEnv = PUBLIC_SITE_DESCRIPTION?.trim();
+  if (fromEnv) return fromEnv;
+
+  const fromLocale = getLocaleConfig(locale).tagline?.trim();
+  if (fromLocale) return fromLocale;
+
+  const fromPkg = typeof pkg.description === 'string' ? pkg.description.trim() : '';
+  if (fromPkg) return fromPkg;
+
+  return FALLBACK_SITE_DESCRIPTION;
 }
 
 /** Brand line for the header (uppercase site name). */
