@@ -1,7 +1,7 @@
 {
   "name": "astro-newspaper",
   "title": "Astro Herald",
-  "description": "Astro.js Newspaper Starter",
+  "description": "Astro Newspaper Starter",
   "type": "module",
   "version": "0.0.1",
   "private": true,
