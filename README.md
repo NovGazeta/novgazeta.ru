@@ -117,6 +117,12 @@ Site media URLs use `PUBLIC_MEDIA_BASE_URL` (R2 CDN or Supabase public bucket UR
 
 CI (`vercel` branch): lint → format → `astro check` → unit tests → deploy. Node from `.nvmrc`.
 
+## llms.txt (`/llms.txt`)
+
+Site overview for AI agents per the [llms.txt](https://llmstxt.org/) v2.1 proposal: H1 + summary, `Base URL:`, **when to use** guidance, and curated link lists (main pages, RSS / Search for Agents / sitemap, recent articles). HTML pages also advertise `<link rel="describedby" href="/llms.txt" />`.
+
+Implementation: [`src/pages/llms.txt.ts`](src/pages/llms.txt.ts) + [`src/lib/llmsTxt.ts`](src/lib/llmsTxt.ts).
+
 ## Search for Agents (`/.well-known/search`)
 
 Self-hosted analog of [Cloudflare Search for Agents](https://developers.cloudflare.com/ai-search/how-to/search-for-agents/): AI agents can discover a search API on the site and retrieve relevant article passages as **Markdown** (not an AI-generated answer).
@@ -186,7 +192,7 @@ Implementation: [`src/pages/.well-known/search.ts`](src/pages/.well-known/search
 - `/[locale]/articles/...`, `/[locale]/authors`, `/[locale]/archive`, …
 - Bare section URLs redirect to the prefixed form
 
-Also: `/sitemap.xml`, `/robots.txt`, `/.well-known/search` (Search for Agents — Markdown passages for `?q=`)
+Also: `/sitemap.xml`, `/robots.txt`, `/llms.txt` ([llms.txt](https://llmstxt.org/) v2.1 overview for agents), `/.well-known/search` (Search for Agents — Markdown passages for `?q=`)
 
 ## Deploy
 
