@@ -1,5 +1,8 @@
-import { stripDuplicateLeadContent } from '@/lib/reading';
+import { stripDuplicateLeadContent, stripHtmlToText } from '@/lib/reading';
 import type { Article } from '@/lib/types';
+
+/** Max items in `/rss.xml` (newest first). */
+export const RSS_ITEM_LIMIT = 20;
 
 export function resolveFeedMediaUrl(src: string | undefined, site: string): string | undefined {
   if (!src?.trim()) return undefined;
@@ -36,7 +39,18 @@ export function absolutizeFeedHtml(html: string, site: string): string {
     .replace(/(src|href)='\/(?!\/)/gi, `$1='${base}/`);
 }
 
+/** Collapse runs of spaces/tabs but keep paragraph newlines for feed bodies. */
+function normalizeFeedPlainText(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function plainTextExcerpt(article: Article, maxLength = 320): string {
+  // Excerpts stay single-line for <description>.
   const fromRaw = article.rawText?.replace(/\s+/g, ' ').trim();
   if (fromRaw) {
     return fromRaw.length > maxLength ? `${fromRaw.slice(0, maxLength).trimEnd()}…` : fromRaw;
@@ -59,23 +73,27 @@ export function buildFeedDescription(article: Article): string {
   return plainTextExcerpt(article);
 }
 
-export function buildFeedContent(article: Article, site: string): string {
+/** Full item body as plain text (no HTML) for `description` / `content:encoded`. */
+export function buildFeedContent(article: Article, _site?: string): string {
   const parts: string[] = [];
-  const cover = resolveFeedMediaUrl(article.coverImage, site);
-
-  if (cover) {
-    const alt = escapeXml(article.coverCaption || article.title);
-    parts.push(`<p><img src="${escapeXml(cover)}" alt="${alt}" /></p>`);
-  }
-
   const subtitle = article.subtitle?.trim();
-  if (subtitle) {
-    parts.push(`<p><em>${escapeXml(subtitle)}</em></p>`);
+  if (subtitle) parts.push(subtitle);
+
+  const fromRaw = article.rawText ? normalizeFeedPlainText(article.rawText) : '';
+  if (fromRaw) {
+    // Avoid repeating the subtitle when it already leads the stored plain text.
+    const body =
+      subtitle && fromRaw.startsWith(subtitle)
+        ? fromRaw.slice(subtitle.length).trimStart()
+        : fromRaw;
+    if (body) parts.push(body);
+  } else {
+    const html = stripDuplicateLeadContent(article.contentHtml, article.title, article.subtitle);
+    const plain = stripHtmlToText(html);
+    if (plain) parts.push(plain);
   }
 
-  const body = stripDuplicateLeadContent(article.contentHtml, article.title, article.subtitle);
-  parts.push(absolutizeFeedHtml(body, site));
-  return parts.join('\n');
+  return parts.join('\n\n').trim();
 }
 
 export function buildFeedCategories(article: Article): string[] {

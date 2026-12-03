@@ -53,8 +53,8 @@ describe('rss helpers', () => {
     );
   });
 
-  it('builds HTML content with cover and absolute paths', () => {
-    const html = buildFeedContent(
+  it('builds plain-text content without HTML markup', () => {
+    const text = buildFeedContent(
       article({
         subtitle: 'Лид',
         coverImage: '/_assets/c.jpg',
@@ -63,9 +63,30 @@ describe('rss helpers', () => {
       'https://news.example.org'
     );
 
-    assert.match(html, /src="https:\/\/news\.example\.org\/_assets\/c\.jpg"/);
-    assert.match(html, /href="https:\/\/news\.example\.org\/about"/);
-    assert.match(html, /<em>Лид<\/em>/);
+    assert.equal(text, 'Лид\n\nТекст о нас');
+    assert.doesNotMatch(text, /<[^>]+>/);
+  });
+
+  it('prefers rawText for plain feed body', () => {
+    const text = buildFeedContent(
+      article({
+        subtitle: 'Лид',
+        rawText: 'Лид\n\nАбзац из сырого текста.',
+        contentHtml: '<p>HTML не должен попасть</p>',
+      })
+    );
+    assert.equal(text, 'Лид\n\nАбзац из сырого текста.');
+  });
+
+  it('preserves paragraph breaks in rawText feed body', () => {
+    const text = buildFeedContent(
+      article({
+        subtitle: 'Лид',
+        rawText: 'Лид\n\nПервый абзац.\n\nВторой абзац.',
+        contentHtml: '<p>HTML</p>',
+      })
+    );
+    assert.equal(text, 'Лид\n\nПервый абзац.\n\nВторой абзац.');
   });
 
   it('collects rubric and tags as categories', () => {
