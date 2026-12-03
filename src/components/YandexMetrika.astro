@@ -13,6 +13,8 @@ const counterId = !import.meta.env.DEV && /^\d{5,}$/.test(raw) ? Number(raw) : 0
         if (window.__astronewsYmBound === counterId) return;
         window.__astronewsYmBound = counterId;
 
+        var tagSrc = 'https://mc.yandex.ru/metrika/tag.js?id=' + counterId;
+
         (function (m, e, t, r, i, k, a) {
           m[i] =
             m[i] ||
@@ -25,12 +27,12 @@ const counterId = !import.meta.env.DEV && /^\d{5,}$/.test(raw) ? Number(raw) : 0
               return;
             }
           }
-          ((k = e.createElement(t)),
+          (k = e.createElement(t)),
             (a = e.getElementsByTagName(t)[0]),
             (k.async = 1),
             (k.src = r),
-            a.parentNode.insertBefore(k, a));
-        })(window, document, 'script', 'https://mc.yandex.ru/metrika/tag.js', 'ym');
+            a.parentNode.insertBefore(k, a);
+        })(window, document, 'script', tagSrc, 'ym');
 
         ym(counterId, 'init', {
           ssr: true,
@@ -46,7 +48,10 @@ const counterId = !import.meta.env.DEV && /^\d{5,}$/.test(raw) ? Number(raw) : 0
         // Soft navigations — init already counted the first page.
         document.addEventListener('astro:after-swap', function () {
           if (typeof ym === 'function') {
-            ym(counterId, 'hit', window.location.href);
+            ym(counterId, 'hit', location.href, {
+              title: document.title,
+              referer: document.referrer,
+            });
           }
         });
       })();
