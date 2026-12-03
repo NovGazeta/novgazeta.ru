@@ -1,3 +1,5 @@
+import { HTML_CDN_CACHE_CONTROL } from '@/lib/cacheHeaders';
+
 /** Content types this site can negotiate for HTML document routes. */
 export const NEGOTIABLE_TYPES = ['text/html', 'text/markdown'] as const;
 export type NegotiableType = (typeof NEGOTIABLE_TYPES)[number];
@@ -108,8 +110,7 @@ export function markdownResponse(
 ): Response {
   const headers = new Headers({
     'Content-Type': 'text/markdown; charset=utf-8',
-    'Cache-Control':
-      init?.cacheControl || 'public, max-age=0, s-maxage=60, stale-while-revalidate=600',
+    'Cache-Control': init?.cacheControl || HTML_CDN_CACHE_CONTROL,
   });
   appendVaryAccept(headers);
   return new Response(body, { status: init?.status ?? 200, headers });

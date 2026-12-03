@@ -1,10 +1,16 @@
-/** Browser always revalidates; CDN holds HTML briefly for news freshness. */
-export const HTML_CDN_S_MAXAGE_SECONDS = 60;
-export const HTML_CDN_S_MAXAGE_SHORT_SECONDS = 30;
+/**
+ * HTML CDN cache. Browser always revalidates (`max-age=0`); edge holds pages longer
+ * in production. Search stays on a shorter TTL.
+ */
+export const HTML_CDN_S_MAXAGE_SECONDS = import.meta.env.PROD ? 300 : 60;
+export const HTML_CDN_S_MAXAGE_SHORT_SECONDS = import.meta.env.PROD ? 60 : 30;
 
-export const HTML_CDN_CACHE_CONTROL = `public, max-age=0, s-maxage=${HTML_CDN_S_MAXAGE_SECONDS}, stale-while-revalidate=600`;
+const HTML_CDN_SWR_SECONDS = import.meta.env.PROD ? 3600 : 600;
+const HTML_CDN_SWR_SHORT_SECONDS = import.meta.env.PROD ? 600 : 120;
 
-export const HTML_CDN_CACHE_CONTROL_SHORT = `public, max-age=0, s-maxage=${HTML_CDN_S_MAXAGE_SHORT_SECONDS}, stale-while-revalidate=120`;
+export const HTML_CDN_CACHE_CONTROL = `public, max-age=0, s-maxage=${HTML_CDN_S_MAXAGE_SECONDS}, stale-while-revalidate=${HTML_CDN_SWR_SECONDS}`;
+
+export const HTML_CDN_CACHE_CONTROL_SHORT = `public, max-age=0, s-maxage=${HTML_CDN_S_MAXAGE_SHORT_SECONDS}, stale-while-revalidate=${HTML_CDN_SWR_SHORT_SECONDS}`;
 
 /**
  * Breaking banner is rendered on every HTML page (including short-cached search).
