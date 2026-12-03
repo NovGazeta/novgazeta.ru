@@ -21,15 +21,24 @@ const PASSTHROUGH_EXACT = new Set([
  */
 const KNOWN_LOCALE_PREFIXES = new Set<string>([...bilingualLocaleCodes, ...ruLocaleCodes]);
 
+/** Collapse `/sitemap.xml/` → `/sitemap.xml` (keep `/` as-is). */
+export function stripTrailingSlash(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith('/')) {
+    return pathname.replace(/\/+$/, '') || '/';
+  }
+  return pathname;
+}
+
 /**
  * Paths that must not be locale-rewritten (static assets, site metadata).
  */
 export function shouldSkipLocaleRouting(pathname: string): boolean {
   if (!pathname || pathname === '/') return false;
-  if (PASSTHROUGH_EXACT.has(pathname)) return true;
-  if (pathname.startsWith('/_astro') || pathname.startsWith('/.')) return true;
+  const path = stripTrailingSlash(pathname);
+  if (PASSTHROUGH_EXACT.has(path)) return true;
+  if (path.startsWith('/_astro') || path.startsWith('/.')) return true;
 
-  const last = pathname.split('/').pop() || '';
+  const last = path.split('/').pop() || '';
   // Public files: /i18n-runtime.js, images, fonts, etc.
   if (last.includes('.')) return true;
   return false;
@@ -57,14 +66,22 @@ export type LocaleRoutingAction =
  * Multilingual: no-op (bare paths keep soft LocaleRedirect).
  */
 export function resolveLocaleRouting(pathname: string, search = ''): LocaleRoutingAction {
+  const qs = search || '';
+  const normalized = stripTrailingSlash(pathname);
+
+  // `/sitemap.xml/` (and other file-like / passthrough URLs) → canonical without slash.
+  // Runs even in multilingual mode so feeds aren't locale-rewritten into a 404.
+  if (normalized !== pathname && shouldSkipLocaleRouting(normalized)) {
+    return { type: 'redirect', location: `${normalized}${qs}` };
+  }
+
   if (usesLocalePrefix()) return null;
-  if (shouldSkipLocaleRouting(pathname)) return null;
+  if (shouldSkipLocaleRouting(normalized)) return null;
 
   const locale = getDefaultLocale();
   const prefix = `/${locale}`;
-  const qs = search || '';
 
-  const bare = stripKnownLocalePrefix(pathname);
+  const bare = stripKnownLocalePrefix(normalized);
   if (bare !== null) {
     return { type: 'redirect', location: `${bare}${qs}` };
   }
@@ -72,6 +89,6 @@ export function resolveLocaleRouting(pathname: string, search = ''): LocaleRouti
   // Always rewrite under the sole locale. Bare unknown paths like `/foo` would
   // otherwise match `pages/[locale]/index.astro` with locale="foo" and render
   // the homepage at 200.
-  const internal = pathname === '/' ? prefix : `${prefix}${pathname}`;
+  const internal = normalized === '/' ? prefix : `${prefix}${normalized}`;
   return { type: 'rewrite', location: `${internal}${qs}` };
 }

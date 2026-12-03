@@ -6,6 +6,7 @@ import type {
   AuthorArticlesResult,
   AuthorWithCount,
   DataProvider,
+  FeedQueryOptions,
   PaginatedResult,
   Rubric,
   RubricWithCount,
@@ -171,7 +172,12 @@ export class TursoProvider implements DataProvider {
     });
   }
 
-  private baseSelectSql(): string {
+  private baseSelectSql(includeBody = true): string {
+    const bodyCols = includeBody
+      ? `a.content_html,
+        a.plain_text AS raw_text,`
+      : `'' AS content_html,
+        NULL AS raw_text,`;
     return `
       SELECT
         a.id,
@@ -179,8 +185,7 @@ export class TursoProvider implements DataProvider {
         a.slug,
         a.title,
         a.subtitle,
-        a.content_html,
-        a.plain_text AS raw_text,
+        ${bodyCols}
         a.published_at,
         a.updated_at,
         a.genre,
@@ -934,13 +939,29 @@ export class TursoProvider implements DataProvider {
     };
   }
 
-  async getAllArticlesForFeeds(language?: string): Promise<Article[]> {
-    const res = language
-      ? await this.db.execute({
-          sql: `${this.baseSelectSql()} WHERE a.language = ? ORDER BY a.published_at DESC`,
-          args: [language],
-        })
-      : await this.db.execute(`${this.baseSelectSql()} ORDER BY a.published_at DESC`);
+  async getAllArticlesForFeeds(
+    language?: string,
+    options?: FeedQueryOptions
+  ): Promise<Article[]> {
+    const includeBody = options?.includeBody !== false;
+    const limit =
+      typeof options?.limit === 'number' && options.limit > 0
+        ? Math.floor(options.limit)
+        : undefined;
+    const select = this.baseSelectSql(includeBody);
+    const args: Array<string | number> = [];
+    let sql = select;
+    if (language) {
+      sql += ' WHERE a.language = ?';
+      args.push(language);
+    }
+    sql += ' ORDER BY a.published_at DESC';
+    if (limit != null) {
+      sql += ' LIMIT ?';
+      args.push(limit);
+    }
+    const res =
+      args.length > 0 ? await this.db.execute({ sql, args }) : await this.db.execute(sql);
     return this.hydrateArticles(res.rows);
   }
 }

@@ -5,6 +5,7 @@ import type {
   AuthorArticlesResult,
   AuthorWithCount,
   DataProvider,
+  FeedQueryOptions,
   PaginatedResult,
   Rubric,
   RubricWithCount,
@@ -1075,13 +1076,33 @@ export class PostgresProvider implements DataProvider {
     };
   }
 
-  async getAllArticlesForFeeds(language?: string): Promise<Article[]> {
-    const res = language
-      ? await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql()} WHERE a.language = $1 ORDER BY a.published_at DESC`,
-          [language]
-        )
-      : await this.pool.query<PgArticleRow>(`${this.baseSelectSql()} ORDER BY a.published_at DESC`);
+  async getAllArticlesForFeeds(
+    language?: string,
+    options?: FeedQueryOptions
+  ): Promise<Article[]> {
+    const includeBody = options?.includeBody !== false;
+    const limit =
+      typeof options?.limit === 'number' && options.limit > 0
+        ? Math.floor(options.limit)
+        : undefined;
+    let select = this.baseSelectSql();
+    if (!includeBody) {
+      select = select
+        .replace('a.content_html,', "''::text AS content_html,")
+        .replace('a.plain_text AS raw_text,', 'NULL::text AS raw_text,');
+    }
+    const args: unknown[] = [];
+    let sql = select;
+    if (language) {
+      args.push(language);
+      sql += ` WHERE a.language = $${args.length}`;
+    }
+    sql += ' ORDER BY a.published_at DESC';
+    if (limit != null) {
+      args.push(limit);
+      sql += ` LIMIT $${args.length}`;
+    }
+    const res = await this.pool.query<PgArticleRow>(sql, args);
     return res.rows.map((row) => this.mapRow(row));
   }
 }
