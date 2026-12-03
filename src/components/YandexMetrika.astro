@@ -1,0 +1,62 @@
+---
+import { PUBLIC_YANDEX_METRIKA_ID } from 'astro:env/client';
+
+const raw = PUBLIC_YANDEX_METRIKA_ID?.trim() || '';
+const counterId = /^\d{5,}$/.test(raw) ? Number(raw) : 0;
+---
+
+{
+  counterId > 0 && (
+    <>
+      <script is:inline define:vars={{ counterId }}>
+        (function () {
+          // ClientRouter re-runs inline scripts on soft navigations — bind once.
+          if (window.__astronewsYmBound === counterId) return;
+          window.__astronewsYmBound = counterId;
+
+          (function (m, e, t, r, i, k, a) {
+            m[i] =
+              m[i] ||
+              function () {
+                (m[i].a = m[i].a || []).push(arguments);
+              };
+            m[i].l = 1 * new Date();
+            for (var j = 0; j < document.scripts.length; j++) {
+              if (document.scripts[j].src === r) {
+                return;
+              }
+            }
+            (k = e.createElement(t)),
+              (a = e.getElementsByTagName(t)[0]),
+              (k.async = 1),
+              (k.src = r),
+              a.parentNode.insertBefore(k, a);
+          })(window, document, 'script', 'https://mc.yandex.ru/metrika/tag.js', 'ym');
+
+          ym(counterId, 'init', {
+            clickmap: true,
+            trackLinks: true,
+            accurateTrackBounce: true,
+            webvisor: true,
+          });
+
+          // Soft navigations — init already counted the first page.
+          document.addEventListener('astro:after-swap', function () {
+            if (typeof ym === 'function') {
+              ym(counterId, 'hit', window.location.href);
+            }
+          });
+        })();
+      </script>
+      <noscript>
+        <div>
+          <img
+            src={`https://mc.yandex.ru/watch/${counterId}`}
+            style="position:absolute; left:-9999px;"
+            alt=""
+          />
+        </div>
+      </noscript>
+    </>
+  )
+}
