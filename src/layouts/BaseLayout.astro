@@ -37,6 +37,7 @@ import Header from '@/components/Header.astro';
 import Footer from '@/components/Footer.astro';
 import RouteTransitionLoader from '@/components/RouteTransitionLoader.astro';
 import SEO from '@/components/SEO.astro';
+import YandexMetrika from '@/components/YandexMetrika.astro';
 import {
   buildI18nClientPayload,
   getDefaultLocale,
@@ -155,5 +156,6 @@ const agentSearchEndpoint = agentSearchEndpointTemplate(getSiteUrl());
     <Footer locale={locale} />
     <BackToTop />
     {enableClientRouter ? <RouteTransitionLoader locale={locale} /> : null}
+    <YandexMetrika />
   </body>
 </html>

@@ -122,6 +122,12 @@ export default defineConfig({
         optional: true,
         url: true,
       }),
+      /** Yandex.Metrika counter id (digits only). Empty / unset → counter not injected. */
+      PUBLIC_YANDEX_METRIKA_ID: envField.string({
+        context: 'client',
+        access: 'public',
+        optional: true,
+      }),
       PUBLIC_MEDIA_BASE_URL: envField.string({
         context: 'client',
         access: 'public',
