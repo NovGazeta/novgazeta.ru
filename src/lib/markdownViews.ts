@@ -1,11 +1,6 @@
 import { splitPrefixedPath } from '@/lib/acceptNegotiation';
 import { getDataProvider } from '@/lib/db';
-import {
-  getDefaultLocale,
-  getLocaleConfig,
-  isLocaleCode,
-  type LocaleCode,
-} from '@/lib/i18n';
+import { getDefaultLocale, getLocaleConfig, isLocaleCode, type LocaleCode } from '@/lib/i18n';
 import { getStaticPageContent } from '@/lib/localizedPages';
 import { stripHtmlToText } from '@/lib/reading';
 import {
@@ -51,9 +46,7 @@ function formatArticleMarkdown(article: Article): string {
     ...(article.rubric?.name ? [`- Rubric: ${article.rubric.name}`] : []),
     ...(article.genre ? [`- Genre: ${article.genre}`] : []),
     ...(authors ? [`- Authors: ${authors}`] : []),
-    ...(article.tags?.length
-      ? [`- Tags: ${article.tags.map((t) => t.name).join(', ')}`]
-      : []),
+    ...(article.tags?.length ? [`- Tags: ${article.tags.map((t) => t.name).join(', ')}`] : []),
     '',
     articleBodyMarkdown(article),
     '',
@@ -129,10 +122,7 @@ async function homeMarkdown(locale: LocaleCode): Promise<string> {
   return lines.join('\n');
 }
 
-async function staticPageMarkdown(
-  locale: LocaleCode,
-  page: 'about' | 'support'
-): Promise<string> {
+async function staticPageMarkdown(locale: LocaleCode, page: 'about' | 'support'): Promise<string> {
   const content = getStaticPageContent(locale, page);
   const siteName = getSiteName(locale);
   const title = content.heading.replace(/\{siteName\}/g, siteName);
@@ -218,9 +208,7 @@ export async function buildMarkdownForPath(
       const lines = [
         `# ${getLocaleConfig(locale).ui['authors.heading'] || 'Authors'}`,
         '',
-        ...authors.map(
-          (a) => `- [${a.name}](${abs(localeHref(locale, 'author', a.slug))})`
-        ),
+        ...authors.map((a) => `- [${a.name}](${abs(localeHref(locale, 'author', a.slug))})`),
         '',
       ];
       return { status: 200, body: lines.join('\n') };
@@ -251,8 +239,7 @@ export async function buildMarkdownForPath(
         `# ${getLocaleConfig(locale).ui['rubrics.heading'] || 'Rubrics'}`,
         '',
         ...rubrics.map(
-          (r) =>
-            `- [${r.name}](${abs(localeHref(locale, 'rubric', r.slug))}) (${r.count})`
+          (r) => `- [${r.name}](${abs(localeHref(locale, 'rubric', r.slug))}) (${r.count})`
         ),
         '',
       ];
@@ -279,9 +266,7 @@ export async function buildMarkdownForPath(
       const lines = [
         `# ${getLocaleConfig(locale).ui['tags.heading'] || 'Tags'}`,
         '',
-        ...tags.map(
-          (t) => `- [${t.name}](${abs(localeHref(locale, 'tag', t.slug))}) (${t.count})`
-        ),
+        ...tags.map((t) => `- [${t.name}](${abs(localeHref(locale, 'tag', t.slug))}) (${t.count})`),
         '',
       ];
       return { status: 200, body: lines.join('\n') };
@@ -309,8 +294,7 @@ export async function buildMarkdownForPath(
           `# ${getLocaleConfig(locale).ui['archive.heading'] || 'Archive'}`,
           '',
           ...years.map(
-            (y) =>
-              `- [${y.year}](${abs(localeHref(locale, 'archive', y.year))}) (${y.count})`
+            (y) => `- [${y.year}](${abs(localeHref(locale, 'archive', y.year))}) (${y.count})`
           ),
           '',
         ];

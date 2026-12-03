@@ -75,8 +75,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return markdownResponse(view.body, { status: view.status });
   }
 
-  const response =
-    routing?.type === 'rewrite' ? await next(routing.location) : await next();
+  const response = routing?.type === 'rewrite' ? await next(routing.location) : await next();
 
   // If a [locale] page fell back to redirect('/') because locale params were
   // missing, turn that into a real 404 instead of bouncing to the homepage.
