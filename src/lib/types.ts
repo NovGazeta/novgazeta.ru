@@ -132,6 +132,20 @@ export interface DataProvider {
     pageSize: number,
     language?: string
   ): Promise<PaginatedResult<Article>>;
-  /** When `language` is set, only articles in that locale. */
-  getAllArticlesForFeeds(language?: string): Promise<Article[]>;
+  /**
+   * Articles for RSS / sitemap. When `language` is set, only that locale.
+   * Prefer `limit` for RSS and `includeBody: false` for sitemap (D1/HTTP-friendly).
+   */
+  getAllArticlesForFeeds(language?: string, options?: FeedQueryOptions): Promise<Article[]>;
 }
+
+/** Options for corpus-wide feed/sitemap queries (avoid pulling full HTML on D1). */
+export type FeedQueryOptions = {
+  /** Max rows (newest first). */
+  limit?: number;
+  /**
+   * When false, skip `content_html` / plain text (sitemap lastmod / URLs only).
+   * Default true for RSS bodies.
+   */
+  includeBody?: boolean;
+};

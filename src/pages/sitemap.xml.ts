@@ -22,11 +22,15 @@ function renderUrl({ loc, lastmod }: SitemapEntry): string {
 }
 
 export async function GET(context: APIContext) {
-  const site = context.site!.toString().replace(/\/$/, '');
+  const site = (context.site?.toString() || new URL(context.request.url).origin).replace(
+    /\/$/,
+    ''
+  );
   const provider = getDataProvider();
   const [articles, authorsByLocale, yearsByLocale, rubricsByLocale, tagsByLocale] =
     await Promise.all([
-      provider.getAllArticlesForFeeds(),
+      // Metadata only — full HTML bodies timeout / overflow D1 REST responses on large corpora.
+      provider.getAllArticlesForFeeds(undefined, { includeBody: false }),
       Promise.all(localeCodes.map((locale) => provider.getAuthors(locale))),
       Promise.all(localeCodes.map((locale) => provider.getArchiveYears(locale))),
       Promise.all(localeCodes.map((locale) => provider.getRubricsWithCount(locale))),

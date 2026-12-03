@@ -6,6 +6,7 @@ import type {
   AuthorArticlesResult,
   AuthorWithCount,
   DataProvider,
+  FeedQueryOptions,
   PaginatedResult,
   Rubric,
   RubricWithCount,
@@ -169,31 +170,31 @@ export class SupabaseProvider implements DataProvider {
     };
   }
 
-  private articleSelect(): string {
-    return `
-      id,
-      language,
-      slug,
-      title,
-      subtitle,
-      content_html,
-      plain_text,
-      published_at,
-      updated_at,
-      genre,
-      source,
-      cover_image,
-      cover_caption,
-      featured,
-      rubrics (slug, name, language),
-      article_authors (
+  private articleSelect(includeBody = true): string {
+    const cols = [
+      'id',
+      'language',
+      'slug',
+      'title',
+      'subtitle',
+      ...(includeBody ? ['content_html', 'plain_text'] : []),
+      'published_at',
+      'updated_at',
+      'genre',
+      'source',
+      'cover_image',
+      'cover_caption',
+      'featured',
+      'rubrics (slug, name, language)',
+      `article_authors (
         position,
         authors (id, language, slug, name, role, bio, avatar)
-      ),
-      article_tags (
+      )`,
+      `article_tags (
         tags (slug, name, language)
-      )
-    `;
+      )`,
+    ];
+    return `\n      ${cols.join(',\n      ')}\n    `;
   }
 
   /**
@@ -886,12 +887,19 @@ export class SupabaseProvider implements DataProvider {
     };
   }
 
-  async getAllArticlesForFeeds(language?: string): Promise<Article[]> {
+  async getAllArticlesForFeeds(
+    language?: string,
+    options?: FeedQueryOptions
+  ): Promise<Article[]> {
+    const includeBody = options?.includeBody !== false;
     let query = this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(includeBody))
       .order('published_at', { ascending: false });
     if (language) query = query.eq('language', language);
+    if (typeof options?.limit === 'number' && options.limit > 0) {
+      query = query.limit(Math.floor(options.limit));
+    }
     const { data, error } = await query;
     if (error) throw toSupabaseError(error);
 

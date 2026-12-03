@@ -4,18 +4,33 @@ import {
   resolveLocaleRouting,
   shouldSkipLocaleRouting,
   stripKnownLocalePrefix,
+  stripTrailingSlash,
 } from '../src/lib/localeRouting.ts';
 
 describe('localeRouting (single-locale preset)', () => {
   it('skips static assets and site metadata', () => {
     assert.equal(shouldSkipLocaleRouting('/robots.txt'), true);
     assert.equal(shouldSkipLocaleRouting('/sitemap.xml'), true);
+    assert.equal(shouldSkipLocaleRouting('/sitemap.xml/'), true);
     assert.equal(shouldSkipLocaleRouting('/rss.xml'), true);
     assert.equal(shouldSkipLocaleRouting('/llms.txt'), true);
     assert.equal(shouldSkipLocaleRouting('/404'), true);
     assert.equal(shouldSkipLocaleRouting('/i18n-runtime.js'), true);
     assert.equal(shouldSkipLocaleRouting('/_astro/foo.js'), true);
     assert.equal(shouldSkipLocaleRouting('/archive'), false);
+  });
+
+  it('redirects trailing slashes on file-like / passthrough paths', () => {
+    assert.equal(stripTrailingSlash('/sitemap.xml/'), '/sitemap.xml');
+    assert.deepEqual(resolveLocaleRouting('/sitemap.xml/'), {
+      type: 'redirect',
+      location: '/sitemap.xml',
+    });
+    assert.deepEqual(resolveLocaleRouting('/rss.xml/', '?x=1'), {
+      type: 'redirect',
+      location: '/rss.xml?x=1',
+    });
+    assert.equal(resolveLocaleRouting('/sitemap.xml'), null);
   });
 
   it('rewrites bare public paths to the sole locale', () => {

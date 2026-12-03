@@ -16,7 +16,9 @@ import { articleHref, getSiteName, getSiteUrl, homeHref, localeHref } from '@/li
 /** Build a locale-scoped RSS 2.0 response (latest 50 articles). */
 export async function createLocaleRssResponse(locale: LocaleCode): Promise<Response> {
   const provider = getDataProvider();
-  const articles = await provider.getAllArticlesForFeeds(locale);
+  // Prefer paginated latest (LIMIT 50) — full-corpus fetch blows D1 HTTP size/latency limits.
+  const page = await provider.getLatestArticles(1, 50, locale);
+  const articles = page.items;
   const site = getSiteUrl();
   const siteName = getSiteName(locale);
   const ui = getLocaleConfig(locale).ui;
@@ -44,7 +46,7 @@ export async function createLocaleRssResponse(locale: LocaleCode): Promise<Respo
       '</image>',
     ].join(''),
     trailingSlash: false,
-    items: articles.slice(0, 50).map((article) => {
+    items: articles.map((article) => {
       const authors =
         article.authors && article.authors.length > 0
           ? article.authors
