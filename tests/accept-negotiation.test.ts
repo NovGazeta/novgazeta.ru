@@ -14,17 +14,11 @@ describe('preferredNegotiableType', () => {
   });
 
   it('prefers markdown when listed first at equal q (agent clients)', () => {
-    assert.equal(
-      preferredNegotiableType('text/markdown, text/html, */*'),
-      'text/markdown'
-    );
+    assert.equal(preferredNegotiableType('text/markdown, text/html, */*'), 'text/markdown');
   });
 
   it('honors higher q for HTML', () => {
-    assert.equal(
-      preferredNegotiableType('text/markdown;q=0.8, text/html;q=1'),
-      'text/html'
-    );
+    assert.equal(preferredNegotiableType('text/markdown;q=0.8, text/html;q=1'), 'text/html');
   });
 
   it('returns null when HTML and markdown are rejected', () => {
