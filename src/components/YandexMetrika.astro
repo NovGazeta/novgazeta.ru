@@ -27,11 +27,11 @@ const counterId = !import.meta.env.DEV && /^\d{5,}$/.test(raw) ? Number(raw) : 0
               return;
             }
           }
-          (k = e.createElement(t)),
+          ((k = e.createElement(t)),
             (a = e.getElementsByTagName(t)[0]),
             (k.async = 1),
             (k.src = r),
-            a.parentNode.insertBefore(k, a);
+            a.parentNode.insertBefore(k, a));
         })(window, document, 'script', tagSrc, 'ym');
 
         ym(counterId, 'init', {
