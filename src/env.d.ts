@@ -39,4 +39,6 @@ interface Window {
   __astronewsSwitchLocale?: (locale: string) => void;
   __monographHeaderBound?: boolean;
   __monographThemeBound?: boolean;
+  /** Yandex.Metrika counter id after one-time init (ClientRouter-safe). */
+  __astronewsYmBound?: number;
 }
