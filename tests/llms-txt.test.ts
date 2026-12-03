@@ -7,6 +7,8 @@ describe('formatLlmsTxt', () => {
     const body = formatLlmsTxt({
       siteName: 'Вестник Astro',
       description: 'Независимое издание',
+      footerTagline:
+        'Независимое издание: аналитика, репортажи, архив номеров и авторские колонки.',
       siteUrl: 'https://astro-newspaper.vercel.app',
       locale: 'ru',
       multilingual: false,
@@ -29,7 +31,11 @@ describe('formatLlmsTxt', () => {
     });
 
     assert.match(body, /^# Вестник Astro/m);
-    assert.match(body, /^> Независимое издание\./m);
+    assert.match(
+      body,
+      /^> Независимое издание\. Независимое издание: аналитика, репортажи, архив номеров и авторские колонки\./m
+    );
+    assert.doesNotMatch(body, /Independent online newspaper/);
     assert.match(body, /^Base URL: https:\/\/astro-newspaper\.vercel\.app\//m);
     assert.match(body, /### When to use this site/);
     assert.match(body, /## Main pages/);

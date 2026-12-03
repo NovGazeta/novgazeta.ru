@@ -155,6 +155,7 @@ const ru = {
     'footer.nav': 'Навигация в подвале',
     'footer.rights': 'Все правы.',
     'footer.builtWith': 'Built with:',
+    'footer.github': 'Репозиторий на GitHub',
     'skip.toContent': 'К содержанию',
     'search.label': 'Поиск по статьям',
     'search.placeholder': 'Заголовок, автор, тема…',

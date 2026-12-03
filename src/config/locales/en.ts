@@ -155,6 +155,7 @@ const en = {
     'footer.nav': 'Footer navigation',
     'footer.rights': 'All rights public.',
     'footer.builtWith': 'Built with:',
+    'footer.github': 'GitHub repository',
     'skip.toContent': 'Skip to content',
     'search.label': 'Search articles',
     'search.placeholder': 'Title, author, topic…',

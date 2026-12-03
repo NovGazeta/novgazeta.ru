@@ -1,5 +1,5 @@
 import { getDataProvider } from '@/lib/db';
-import { isMultilingual, type LocaleCode } from '@/lib/i18n';
+import { getLocaleConfig, isMultilingual, type LocaleCode } from '@/lib/i18n';
 import { formatLlmsTxt, type LlmsTxtLink } from '@/lib/llmsTxtFormat';
 import {
   articleHref,
@@ -18,6 +18,7 @@ const RECENT_ARTICLE_LIMIT = 12;
 /** Build an llms.txt overview for agents from live site config + content. */
 export async function buildLlmsTxt(locale: LocaleCode): Promise<string> {
   const provider = getDataProvider();
+  const localeCfg = getLocaleConfig(locale);
 
   let articles: LlmsTxtLink[] = [];
   try {
@@ -34,6 +35,7 @@ export async function buildLlmsTxt(locale: LocaleCode): Promise<string> {
   return formatLlmsTxt({
     siteName: getSiteName(locale),
     description: getSiteDescription(locale),
+    footerTagline: localeCfg.footerTagline,
     siteUrl: getSiteUrl(),
     locale,
     multilingual: isMultilingual(),
