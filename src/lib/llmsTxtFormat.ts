@@ -7,6 +7,8 @@ export type LlmsTxtLink = {
 export type LlmsTxtInput = {
   siteName: string;
   description: string;
+  /** Locale `footerTagline` — extends the blockquote summary after description. */
+  footerTagline: string;
   siteUrl: string;
   locale: string;
   multilingual: boolean;
@@ -28,10 +30,15 @@ function linkLine(link: LlmsTxtLink): string {
 /** Pure llms.txt (v2.1) formatter — safe to unit-test without Astro env. */
 export function formatLlmsTxt(input: LlmsTxtInput): string {
   const site = input.siteUrl.replace(/\/+$/, '');
+  const description = input.description.replace(/\.\s*$/, '').trim();
+  const footerTagline = input.footerTagline.trim();
+  const summary = footerTagline
+    ? `> ${description}. ${footerTagline}`
+    : `> ${description}.`;
   const lines: string[] = [
     `# ${input.siteName}`,
     '',
-    `> ${input.description}. Independent online newspaper: reporting, analysis, archive, authors, rubrics, and tags.`,
+    summary,
     '',
     `Base URL: ${site}/`,
     '',
