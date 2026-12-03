@@ -10,14 +10,15 @@ import {
   escapeXml,
   guessImageMime,
   resolveFeedMediaUrl,
+  RSS_ITEM_LIMIT,
 } from '@/lib/rss';
 import { articleHref, getSiteName, getSiteUrl, homeHref, localeHref } from '@/lib/site';
 
-/** Build a locale-scoped RSS 2.0 response (latest 50 articles). */
+/** Build a locale-scoped RSS 2.0 response (plain-text items, newest first). */
 export async function createLocaleRssResponse(locale: LocaleCode): Promise<Response> {
   const provider = getDataProvider();
-  // Prefer paginated latest (LIMIT 50) — full-corpus fetch blows D1 HTTP size/latency limits.
-  const page = await provider.getLatestArticles(1, 50, locale);
+  // Paginated latest — avoids full-corpus D1 fetches; capped for feed size.
+  const page = await provider.getLatestArticles(1, RSS_ITEM_LIMIT, locale);
   const articles = page.items;
   const site = getSiteUrl();
   const siteName = getSiteName(locale);
