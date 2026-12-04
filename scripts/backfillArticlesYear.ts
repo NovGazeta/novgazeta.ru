@@ -298,12 +298,12 @@ export async function ensureArticlesYearColumn(
                   );
             }
             pageSize = Math.max(5, Math.floor(pageSize / 2));
-            pageDelayMs = Math.min(Math.max(pageDelayMs * 2, overloadCoolDownMs), maxPageDelayMs);
+            pageDelayMs = Math.min(Math.max(pageDelayMs * 2, overloadCooldownDownMs), maxPageDelayMs);
             console.warn(
               `[${label}] year backfill overload — retry ${consecutiveFailures}/${YEAR_BACKFILL_MAX_RETRIES}, ` +
-                `chunks=${pageSize}, pace=${pageDelayMs}ms, wait ${overloadCoolDownMs}ms`
+                `chunks=${pageSize}, pace=${pageDelayMs}ms, wait ${overloadCooldownDownMs}ms`
             );
-            await sleep(overloadCoolDownMs);
+            await sleep(overloadCooldownDownMs);
           }
         }
 
