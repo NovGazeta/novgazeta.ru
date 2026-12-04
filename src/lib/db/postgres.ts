@@ -895,18 +895,30 @@ export class PostgresProvider implements DataProvider {
     };
   }
 
+  /** Prefer denormalized `year`; fall back to published_at while backfill is pending. */
+  private effectiveYearSql(alias = ''): string {
+    const col = alias ? `${alias}.year` : 'year';
+    const published = alias ? `${alias}.published_at` : 'published_at';
+    return `COALESCE(NULLIF(${col}, 0), EXTRACT(YEAR FROM ${published} AT TIME ZONE 'UTC')::int)`;
+  }
+
   async getArchiveYears(language?: string): Promise<{ year: number; count: number }[]> {
+    const yearExpr = this.effectiveYearSql();
     const res = language
       ? await this.pool.query<{
           year: string | number;
           count: string | number;
         }>(
           `
-            SELECT year, COUNT(*)::int AS count
-            FROM articles
-            WHERE language = $1 AND year > 0
-            GROUP BY year
-            ORDER BY year DESC
+            SELECT pub_year AS year, COUNT(*)::int AS count
+            FROM (
+              SELECT ${yearExpr} AS pub_year
+              FROM articles
+              WHERE language = $1
+            ) AS t
+            WHERE pub_year > 0
+            GROUP BY pub_year
+            ORDER BY pub_year DESC
           `,
           [language]
         )
@@ -914,11 +926,14 @@ export class PostgresProvider implements DataProvider {
           year: string | number;
           count: string | number;
         }>(`
-          SELECT year, COUNT(*)::int AS count
-          FROM articles
-          WHERE year > 0
-          GROUP BY year
-          ORDER BY year DESC
+          SELECT pub_year AS year, COUNT(*)::int AS count
+          FROM (
+            SELECT ${yearExpr} AS pub_year
+            FROM articles
+          ) AS t
+          WHERE pub_year > 0
+          GROUP BY pub_year
+          ORDER BY pub_year DESC
         `);
 
     return res.rows.map((row) => ({
@@ -935,14 +950,15 @@ export class PostgresProvider implements DataProvider {
   ): Promise<PaginatedResult<Article>> {
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
+    const yearExpr = this.effectiveYearSql('a');
 
     const countRes = language
       ? await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE year = $1 AND language = $2',
+          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearExpr} = $1 AND a.language = $2`,
           [year, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE year = $1',
+          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearExpr} = $1`,
           [year]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -954,7 +970,7 @@ export class PostgresProvider implements DataProvider {
       ? await this.pool.query<PgArticleRow>(
           `
             ${this.baseSelectSql()}
-            WHERE a.year = $1 AND a.language = $2
+            WHERE ${yearExpr} = $1 AND a.language = $2
             ORDER BY a.published_at DESC
             LIMIT $3 OFFSET $4
           `,
@@ -963,7 +979,7 @@ export class PostgresProvider implements DataProvider {
       : await this.pool.query<PgArticleRow>(
           `
             ${this.baseSelectSql()}
-            WHERE a.year = $1
+            WHERE ${yearExpr} = $1
             ORDER BY a.published_at DESC
             LIMIT $2 OFFSET $3
           `,

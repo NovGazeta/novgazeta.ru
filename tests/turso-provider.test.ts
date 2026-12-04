@@ -425,4 +425,37 @@ describe('TursoProvider — пагинация по тегам и поиск', (
       ['s3', 's2']
     );
   });
+
+  it('falls back to published_at when articles.year is still 0', async () => {
+    const db = createClient({ url: ':memory:' });
+
+    await db.executeMultiple(`
+      CREATE TABLE rubrics (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (language, slug));
+      CREATE TABLE authors (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', avatar TEXT, UNIQUE (language, slug));
+      CREATE TABLE tags (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (language, slug));
+      CREATE TABLE articles (
+        id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', content_html TEXT NOT NULL DEFAULT '',
+        plain_text TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL, updated_at TEXT,
+        year INTEGER NOT NULL DEFAULT 0,
+        rubric_id TEXT NOT NULL, genre TEXT NOT NULL DEFAULT '', cover_image TEXT,
+        cover_caption TEXT, featured INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (language, slug)
+      );
+      CREATE TABLE article_authors (article_id TEXT NOT NULL, author_id TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (article_id, author_id));
+      CREATE TABLE article_tags (article_id TEXT NOT NULL, tag_id TEXT NOT NULL, PRIMARY KEY (article_id, tag_id));
+      INSERT INTO rubrics VALUES ('r1', 'en', 'gorod', 'Город');
+      INSERT INTO articles VALUES
+        ('art1', 'en', 's1', '', 'A', '', '', '', '2023-06-01T00:00:00.000Z', NULL, 0, 'r1', '', NULL, NULL, 0),
+        ('art2', 'en', 's2', '', 'B', '', '', '', '2024-03-01T00:00:00.000Z', NULL, 0, 'r1', '', NULL, NULL, 0);
+    `);
+
+    const provider = new TursoProvider(db);
+    assert.deepEqual(await provider.getArchiveYears(), [
+      { year: 2024, count: 1 },
+      { year: 2023, count: 1 },
+    ]);
+    assert.equal((await provider.getArticlesByYear(2023, 1, 10)).items[0].slug, 's1');
+  });
 });

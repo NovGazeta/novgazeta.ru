@@ -379,13 +379,20 @@ security invoker
 set search_path = public
 as $$
   select
-    a.year,
+    pub_year as year,
     count(*)::bigint as article_count
-  from public.articles a
-  where (p_language is null or a.language = p_language)
-    and a.year > 0
-  group by a.year
-  order by a.year desc;
+  from (
+    select
+      coalesce(
+        nullif(a.year, 0),
+        extract(year from a.published_at at time zone 'UTC')::int
+      ) as pub_year
+    from public.articles a
+    where p_language is null or a.language = p_language
+  ) as t
+  where pub_year > 0
+  group by pub_year
+  order by pub_year desc;
 $$;
 
 grant execute on function public.get_archive_years(text)
