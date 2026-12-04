@@ -1,5 +1,15 @@
 # Astro Herald (astro-newspaper)
 
+<!-- Keep these links. Translations will automatically update with the README. -->
+[Deutsch](https://zdoc.app/de/Saturnych/astro-newspaper) | 
+[Español](https://zdoc.app/es/Saturnych/astro-newspaper) | 
+[Français](https://zdoc.app/fr/Saturnych/astro-newspaper) | 
+[日本語](https://zdoc.app/ja/Saturnych/astro-newspaper) | 
+[한국어](https://zdoc.app/ko/Saturnych/astro-newspaper) | 
+[Português](https://zdoc.app/pt/Saturnych/astro-newspaper) | 
+[Русский](https://zdoc.app/ru/Saturnych/astro-newspaper) | 
+[中文](https://zdoc.app/zh/Saturnych/astro-newspaper)
+
 Online newspaper built with [Astro](https://astro.build): articles, rubrics, tags, authors, archive, search, RSS, and sitemap.
 
 ## Requirements
