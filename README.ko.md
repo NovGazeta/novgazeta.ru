@@ -55,7 +55,7 @@ npm run dev:stop
 ### Supabase 설정
 
 1. [Supabase](https://supabase.com)에서 프로젝트를 만듭니다.
-2. **SQL Editor**를 열고 부트스트랩 단일 파일 [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql)을 붙여 넣어 실행합니다(테이블, FTS, RPC, RLS, 스키마 캐시 재로드).
+2. **SQL Editor**를 열고 부트스트랩 단일 파일 [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql)을 붙여 넣어 실행합니다(테이블, FTS, RPC, RLS, 스키마 캐시 재로드). 기존 프로젝트에서도 안전하게 다시 실행해 아카이브용 `articles.year`를 추가/백필할 수 있습니다.
 3. 앱용 env(`PUBLIC_DATA_SOURCE=supabase`):
    - `PRIVATE_SUPABASE_URL` — 프로젝트 URL
    - `PRIVATE_SUPABASE_KEY` — **anon / publishable** 키(RLS로 읽기 전용)
@@ -71,15 +71,19 @@ npm run dev:stop
 D1 **HTTP 쿼리 API**를 통해 현재 Astro/Vercel SSR 런타임에서 동작합니다(Turso와 동일한 SQLite 스키마).
 
 1. [Cloudflare dashboard](https://dash.cloudflare.com/)에서 D1 데이터베이스 생성(또는 `npx wrangler d1 create masthead-news`).
-2. 스키마 적용: [`scripts/schema.d1.sql`](scripts/schema.d1.sql)(검색용 FTS5 포함).
+2. 스키마 적용: [`scripts/schema.d1.sql`](scripts/schema.d1.sql)(검색용 FTS5와 아카이브용 `articles.year` 포함).
    FTS가 없는 기존 DB는 [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)도 실행
    (DDL/트리거만 — 이후 `npm run migrate`가 `articles_fts`를 작은 배치로 채웁니다.
    큰 코퍼스에 대한 단일 `INSERT…SELECT`는 D1 CPU 시간 제한에 걸립니다).
+   `articles.year`가 없는 기존 DB는 [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql) 실행
+   (DDL/인덱스만 — 이후 `npm run migrate`가 `year`를 작은 배치로 채웁니다.
+   큰 코퍼스에 대한 단일 `UPDATE`는 D1 CPU 시간 제한에 걸립니다).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
 # existing DB upgrade:
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-d1-fts.sql
+npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articles-year.sql
 ```
 
 3. Env(`PUBLIC_DATA_SOURCE=d1`):

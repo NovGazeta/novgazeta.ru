@@ -890,33 +890,73 @@ export class TursoProvider implements DataProvider {
     };
   }
 
-  async getArchiveYears(language?: string): Promise<{ year: number; count: number }[]> {
-    const res = language
-      ? await this.db.execute({
-          sql: `
-            SELECT
-              CAST(strftime('%Y', published_at) AS INTEGER) AS year,
-              COUNT(*) AS count
-            FROM articles
-            WHERE language = ?
-            GROUP BY year
-            ORDER BY year DESC
-          `,
-          args: [language],
-        })
-      : await this.db.execute(`
-          SELECT
-            CAST(strftime('%Y', published_at) AS INTEGER) AS year,
-            COUNT(*) AS count
-          FROM articles
-          GROUP BY year
-          ORDER BY year DESC
-        `);
+  /** Prefer denormalized `year`; fall back to published_at while backfill is pending. */
+  private effectiveYearSql(alias = ''): string {
+    const col = alias ? `${alias}.year` : 'year';
+    const published = alias ? `${alias}.published_at` : 'published_at';
+    return `COALESCE(NULLIF(${col}, 0), CAST(strftime('%Y', ${published}) AS INTEGER))`;
+  }
 
-    return res.rows.map((row) => ({
-      year: Number(row.year),
-      count: Number(row.count ?? 0),
-    }));
+  async getArchiveYears(language?: string): Promise<{ year: number; count: number }[]> {
+    const yearExpr = this.effectiveYearSql();
+    try {
+      const res = language
+        ? await this.db.execute({
+            sql: `
+              SELECT pub_year AS year, COUNT(*) AS count
+              FROM (
+                SELECT ${yearExpr} AS pub_year
+                FROM articles
+                WHERE language = ?
+              )
+              WHERE pub_year > 0
+              GROUP BY pub_year
+              ORDER BY pub_year DESC
+            `,
+            args: [language],
+          })
+        : await this.db.execute(`
+            SELECT pub_year AS year, COUNT(*) AS count
+            FROM (
+              SELECT ${yearExpr} AS pub_year
+              FROM articles
+            )
+            WHERE pub_year > 0
+            GROUP BY pub_year
+            ORDER BY pub_year DESC
+          `);
+
+      return res.rows.map((row) => ({
+        year: Number(row.year),
+        count: Number(row.count ?? 0),
+      }));
+    } catch (error) {
+      // Column missing on older DBs before migrate-articles-year.sql.
+      if (!/no such column:\s*year/i.test(String(error))) throw error;
+      const res = language
+        ? await this.db.execute({
+            sql: `
+              SELECT CAST(strftime('%Y', published_at) AS INTEGER) AS year, COUNT(*) AS count
+              FROM articles
+              WHERE language = ?
+              GROUP BY year
+              HAVING year > 0
+              ORDER BY year DESC
+            `,
+            args: [language],
+          })
+        : await this.db.execute(`
+            SELECT CAST(strftime('%Y', published_at) AS INTEGER) AS year, COUNT(*) AS count
+            FROM articles
+            GROUP BY year
+            HAVING year > 0
+            ORDER BY year DESC
+          `);
+      return res.rows.map((row) => ({
+        year: Number(row.year),
+        count: Number(row.count ?? 0),
+      }));
+    }
   }
 
   async getArticlesByYear(
@@ -925,49 +965,101 @@ export class TursoProvider implements DataProvider {
     pageSize: number,
     language?: string
   ): Promise<PaginatedResult<Article>> {
-    const yearStr = String(year);
-    const countRes = language
-      ? await this.db.execute({
-          sql: `SELECT COUNT(*) AS total FROM articles WHERE strftime('%Y', published_at) = ? AND language = ?`,
-          args: [yearStr, language],
-        })
-      : await this.db.execute({
-          sql: `SELECT COUNT(*) AS total FROM articles WHERE strftime('%Y', published_at) = ?`,
-          args: [yearStr],
-        });
-    const total = Number(countRes.rows[0]?.total ?? 0);
-    const safePageSize = Math.max(1, pageSize);
-    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
-    const safePage = Math.min(Math.max(1, page), totalPages);
-    const offset = (safePage - 1) * safePageSize;
+    const yearExpr = this.effectiveYearSql('a');
+    const yearPred = `${yearExpr} = ?`;
 
-    const rowsRes = language
-      ? await this.db.execute({
-          sql: `
-            ${this.baseSelectSql()}
-            WHERE strftime('%Y', a.published_at) = ? AND a.language = ?
-            ORDER BY a.published_at DESC
-            LIMIT ? OFFSET ?
-          `,
-          args: [yearStr, language, safePageSize, offset],
-        })
-      : await this.db.execute({
-          sql: `
-            ${this.baseSelectSql()}
-            WHERE strftime('%Y', a.published_at) = ?
-            ORDER BY a.published_at DESC
-            LIMIT ? OFFSET ?
-          `,
-          args: [yearStr, safePageSize, offset],
-        });
+    const run = async () => {
+      const countRes = language
+        ? await this.db.execute({
+            sql: `SELECT COUNT(*) AS total FROM articles a WHERE ${yearPred} AND a.language = ?`,
+            args: [year, language],
+          })
+        : await this.db.execute({
+            sql: `SELECT COUNT(*) AS total FROM articles a WHERE ${yearPred}`,
+            args: [year],
+          });
+      const total = Number(countRes.rows[0]?.total ?? 0);
+      const safePageSize = Math.max(1, pageSize);
+      const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+      const safePage = Math.min(Math.max(1, page), totalPages);
+      const offset = (safePage - 1) * safePageSize;
 
-    return {
-      items: await this.hydrateArticles(rowsRes.rows),
-      total,
-      page: safePage,
-      pageSize: safePageSize,
-      totalPages,
+      const rowsRes = language
+        ? await this.db.execute({
+            sql: `
+              ${this.baseSelectSql()}
+              WHERE ${yearPred} AND a.language = ?
+              ORDER BY a.published_at DESC
+              LIMIT ? OFFSET ?
+            `,
+            args: [year, language, safePageSize, offset],
+          })
+        : await this.db.execute({
+            sql: `
+              ${this.baseSelectSql()}
+              WHERE ${yearPred}
+              ORDER BY a.published_at DESC
+              LIMIT ? OFFSET ?
+            `,
+            args: [year, safePageSize, offset],
+          });
+
+      return {
+        items: await this.hydrateArticles(rowsRes.rows),
+        total,
+        page: safePage,
+        pageSize: safePageSize,
+        totalPages,
+      };
     };
+
+    try {
+      return await run();
+    } catch (error) {
+      if (!/no such column:\s*year/i.test(String(error))) throw error;
+      const startIso = new Date(Date.UTC(year, 0, 1, 0, 0, 0)).toISOString();
+      const endIso = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0)).toISOString();
+      const countRes = language
+        ? await this.db.execute({
+            sql: `SELECT COUNT(*) AS total FROM articles WHERE published_at >= ? AND published_at < ? AND language = ?`,
+            args: [startIso, endIso, language],
+          })
+        : await this.db.execute({
+            sql: `SELECT COUNT(*) AS total FROM articles WHERE published_at >= ? AND published_at < ?`,
+            args: [startIso, endIso],
+          });
+      const total = Number(countRes.rows[0]?.total ?? 0);
+      const safePageSize = Math.max(1, pageSize);
+      const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+      const safePage = Math.min(Math.max(1, page), totalPages);
+      const offset = (safePage - 1) * safePageSize;
+      const rowsRes = language
+        ? await this.db.execute({
+            sql: `
+              ${this.baseSelectSql()}
+              WHERE a.published_at >= ? AND a.published_at < ? AND a.language = ?
+              ORDER BY a.published_at DESC
+              LIMIT ? OFFSET ?
+            `,
+            args: [startIso, endIso, language, safePageSize, offset],
+          })
+        : await this.db.execute({
+            sql: `
+              ${this.baseSelectSql()}
+              WHERE a.published_at >= ? AND a.published_at < ?
+              ORDER BY a.published_at DESC
+              LIMIT ? OFFSET ?
+            `,
+            args: [startIso, endIso, safePageSize, offset],
+          });
+      return {
+        items: await this.hydrateArticles(rowsRes.rows),
+        total,
+        page: safePage,
+        pageSize: safePageSize,
+        totalPages,
+      };
+    }
   }
 
   async searchArticles(

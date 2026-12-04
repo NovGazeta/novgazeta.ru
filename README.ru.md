@@ -55,7 +55,7 @@ npm run dev:stop
 ### Настройка Supabase
 
 1. Создайте проект в [Supabase](https://supabase.com).
-2. Откройте **SQL Editor**, вставьте и выполните единый bootstrap-файл [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql) (таблицы, FTS, RPC, RLS, перезагрузка schema-cache).
+2. Откройте **SQL Editor**, вставьте и выполните единый bootstrap-файл [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql) (таблицы, FTS, RPC, RLS, перезагрузка schema-cache). Повторный запуск на старых проектах безопасно добавит/заполнит `articles.year` для архива.
 3. Переменные для приложения (`PUBLIC_DATA_SOURCE=supabase`):
    - `PRIVATE_SUPABASE_URL` — URL проекта
    - `PRIVATE_SUPABASE_KEY` — ключ **anon / publishable** (только чтение через RLS)
@@ -71,15 +71,19 @@ npm run dev:stop
 Работает из текущего SSR-среды Astro/Vercel через **HTTP query API** D1 (та же схема SQLite, что и у Turso).
 
 1. Создайте базу D1 в [панели Cloudflare](https://dash.cloudflare.com/) (или `npx wrangler d1 create masthead-news`).
-2. Примените схему: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (включая FTS5 для поиска).
+2. Примените схему: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (включая FTS5 для поиска и `articles.year` для архива).
    Для существующих БД без FTS: также выполните [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
    (только DDL/триггеры — затем `npm run migrate` заполняет `articles_fts` небольшими пачками;
    один `INSERT…SELECT` по большому корпусу упирается в CPU time limit D1).
+   Для существующих БД без `articles.year`: выполните [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
+   (только DDL/индексы — затем `npm run migrate` заполняет `year` небольшими пачками;
+   один `UPDATE` по большому корпусу упирается в CPU time limit D1).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
 # existing DB upgrade:
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-d1-fts.sql
+npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articles-year.sql
 ```
 
 3. Переменные (`PUBLIC_DATA_SOURCE=d1`):

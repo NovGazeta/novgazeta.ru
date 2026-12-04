@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS articles (
   plain_text TEXT NOT NULL DEFAULT '',
   published_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ,
+  year INTEGER NOT NULL DEFAULT 0,
   rubric_id TEXT REFERENCES rubrics(id) ON DELETE SET NULL,
   genre TEXT NOT NULL DEFAULT '',
   cover_image TEXT,
@@ -103,6 +104,12 @@ CREATE TABLE IF NOT EXISTS article_tags (
 
 CREATE INDEX IF NOT EXISTS idx_articles_published_at_desc
   ON articles (published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_articles_year_desc
+  ON articles (year DESC);
+
+CREATE INDEX IF NOT EXISTS idx_articles_language_year_desc
+  ON articles (language, year DESC);
 
 CREATE INDEX IF NOT EXISTS idx_articles_rubric_published_desc
   ON articles (rubric_id, published_at DESC);
@@ -204,6 +211,12 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** UTC calendar year from an ISO timestamp (archive denormalized column). */
+function publicationYearFromIso(iso: string): number {
+  const year = new Date(iso).getUTCFullYear();
+  return Number.isFinite(year) ? year : 0;
+}
+
 function isSqliteConstraintError(error: unknown): boolean {
   const message = errorMessage(error).toLowerCase();
   return (
@@ -282,10 +295,10 @@ async function upsertArticleWithLinks(
       sql: `
         INSERT INTO articles (
           id, language, slug, source, title, subtitle, content_html, plain_text,
-          published_at, updated_at, rubric_id, genre,
+          published_at, updated_at, year, rubric_id, genre,
           cover_image, cover_caption, featured
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(language, slug) DO UPDATE SET
           source = excluded.source,
           title = excluded.title,
@@ -294,6 +307,7 @@ async function upsertArticleWithLinks(
           plain_text = excluded.plain_text,
           published_at = excluded.published_at,
           updated_at = excluded.updated_at,
+          year = excluded.year,
           rubric_id = excluded.rubric_id,
           genre = excluded.genre,
           cover_image = excluded.cover_image,
@@ -311,6 +325,7 @@ async function upsertArticleWithLinks(
         article.plainText,
         article.publishedAt,
         article.updatedAt,
+        publicationYearFromIso(article.publishedAt),
         rubricId,
         article.genre,
         article.coverImage,
@@ -618,6 +633,19 @@ async function ensurePostgresSchema(client: {
       `ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'`
     );
   }
+
+  await client.query(
+    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS year INTEGER NOT NULL DEFAULT 0`
+  );
+  await client.query(`
+    UPDATE articles
+    SET year = EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int
+    WHERE year = 0
+  `);
+  await client.query(`CREATE INDEX IF NOT EXISTS idx_articles_year_desc ON articles (year DESC)`);
+  await client.query(
+    `CREATE INDEX IF NOT EXISTS idx_articles_language_year_desc ON articles (language, year DESC)`
+  );
 }
 
 async function ensureSqliteDictionaryLanguage(db: {
@@ -629,6 +657,112 @@ async function ensureSqliteDictionaryLanguage(db: {
     } catch {
       // Column already exists.
     }
+  }
+}
+
+/** D1 CPU limit: never UPDATE all rows with year=0 in one statement. */
+const YEAR_BACKFILL_PAGE_SIZE = 100;
+
+async function backfillArticlesYearPage(
+  db: SqliteDb,
+  rows: Array<{ id: string; year: number }>
+): Promise<void> {
+  if (rows.length === 0) return;
+  const stmts: SqliteStmt[] = rows.map((row) => ({
+    sql: 'UPDATE articles SET year = ? WHERE id = ?',
+    args: [row.year, row.id],
+  }));
+  try {
+    await executeSqliteBatch(db, stmts);
+  } catch (error) {
+    if (!isD1CpuLimitError(error) || rows.length === 1) throw error;
+    const mid = Math.ceil(rows.length / 2);
+    await backfillArticlesYearPage(db, rows.slice(0, mid));
+    await backfillArticlesYearPage(db, rows.slice(mid));
+  }
+}
+
+/** Add/backfill `articles.year` on older SQLite/D1 databases (chunked for D1). */
+async function ensureArticlesYearColumn(db: SqliteDb, label: string): Promise<void> {
+  try {
+    await db.execute('ALTER TABLE articles ADD COLUMN year INTEGER NOT NULL DEFAULT 0');
+    console.log(`[${label}] Added articles.year column`);
+  } catch {
+    // Column already exists.
+  }
+
+  try {
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC)');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC)'
+    );
+  } catch (error) {
+    console.warn(`[${label}] articles.year indexes skipped: ${errorMessage(error)}`);
+  }
+
+  try {
+    const pendingRes = await db.execute(`
+      SELECT COUNT(*) AS total
+      FROM articles
+      WHERE year IS NULL OR year = 0
+    `);
+    const pendingTotal = Number(pendingRes.rows[0]?.total ?? 0);
+    if (pendingTotal === 0) {
+      console.log(`[${label}] articles.year already backfilled — skip`);
+      return;
+    }
+
+    console.log(
+      `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${YEAR_BACKFILL_PAGE_SIZE})`
+    );
+
+    // Keyset scan so corrupt published_at (year stays 0) cannot loop forever.
+    let done = 0;
+    let afterId = '';
+    for (;;) {
+      const page =
+        afterId === ''
+          ? await db.execute({
+              sql: `
+                SELECT id, published_at
+                FROM articles
+                WHERE year IS NULL OR year = 0
+                ORDER BY id
+                LIMIT ?
+              `,
+              args: [YEAR_BACKFILL_PAGE_SIZE],
+            })
+          : await db.execute({
+              sql: `
+                SELECT id, published_at
+                FROM articles
+                WHERE (year IS NULL OR year = 0) AND id > ?
+                ORDER BY id
+                LIMIT ?
+              `,
+              args: [afterId, YEAR_BACKFILL_PAGE_SIZE],
+            });
+      if (!page.rows.length) break;
+
+      const rows = page.rows.map((row) => ({
+        id: String(row.id),
+        // Unparseable dates stay 0 (excluded from archive via year > 0).
+        year: publicationYearFromIso(String(row.published_at ?? '')),
+      }));
+      await backfillArticlesYearPage(db, rows);
+      afterId = rows[rows.length - 1].id;
+      done += rows.length;
+
+      if (shouldLogProgress(done, pendingTotal, 500) || done >= pendingTotal) {
+        console.log(
+          `${formatProgressPrefix(Math.min(done, pendingTotal), pendingTotal)} [${label}] year backfill`
+        );
+      }
+    }
+
+    console.log(`[${label}] articles.year backfill done (${done} rows)`);
+  } catch (error) {
+    console.warn(`[${label}] articles.year backfill skipped: ${errorMessage(error)}`);
   }
 }
 
@@ -832,6 +966,7 @@ async function migrateToSqliteBackend(
   const startTime = performance.now();
 
   await ensureSqliteDictionaryLanguage(db);
+  await ensureArticlesYearColumn(db, label);
 
   const { uniqueRubrics, uniqueAuthors, uniqueTags } = collectUniqueEntities(articles);
   const dictsStart = performance.now();
@@ -1217,6 +1352,7 @@ async function migrateToSupabase(
     plain_text: article.plainText,
     published_at: article.publishedAt,
     updated_at: article.updatedAt,
+    year: publicationYearFromIso(article.publishedAt),
     rubric_id: resolveRubricId(article.rubric),
     genre: article.genre,
     cover_image: article.coverImage,
@@ -1464,10 +1600,10 @@ async function migrateToPostgres(
           `
             INSERT INTO articles (
               id, language, slug, source, title, subtitle, content_html, plain_text,
-              published_at, updated_at, rubric_id, genre,
+              published_at, updated_at, year, rubric_id, genre,
               cover_image, cover_caption, featured
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
             ON CONFLICT (language, slug) DO UPDATE SET
               source = EXCLUDED.source,
               title = EXCLUDED.title,
@@ -1476,6 +1612,7 @@ async function migrateToPostgres(
               plain_text = EXCLUDED.plain_text,
               published_at = EXCLUDED.published_at,
               updated_at = EXCLUDED.updated_at,
+              year = EXCLUDED.year,
               rubric_id = EXCLUDED.rubric_id,
               genre = EXCLUDED.genre,
               cover_image = EXCLUDED.cover_image,
@@ -1493,6 +1630,7 @@ async function migrateToPostgres(
             article.plainText,
             article.publishedAt,
             article.updatedAt,
+            publicationYearFromIso(article.publishedAt),
             rubricId,
             article.genre,
             article.coverImage,

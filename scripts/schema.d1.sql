@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS articles (
   plain_text TEXT NOT NULL DEFAULT '',
   published_at TEXT NOT NULL,
   updated_at TEXT,
+  -- UTC calendar year of published_at (archive listings)
+  year INTEGER NOT NULL DEFAULT 0,
   rubric_id TEXT NOT NULL REFERENCES rubrics(id) ON DELETE RESTRICT,
   genre TEXT NOT NULL DEFAULT '',
   cover_image TEXT,
@@ -70,6 +72,8 @@ CREATE TABLE IF NOT EXISTS article_tags (
 
 CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_articles_language_published ON articles(language, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC);
+CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC);
 CREATE INDEX IF NOT EXISTS idx_articles_rubric_id ON articles(rubric_id);
 CREATE INDEX IF NOT EXISTS idx_article_authors_author_id ON article_authors(author_id);
 CREATE INDEX IF NOT EXISTS idx_article_tags_tag_id ON article_tags(tag_id);
@@ -78,7 +82,7 @@ CREATE INDEX IF NOT EXISTS idx_authors_language ON authors(language);
 CREATE INDEX IF NOT EXISTS idx_tags_language ON tags(language);
 
 -- Full-text index for search (avoids LIKE '%…%' scans on plain_text at scale).
--- Existing DBs: also apply scripts/migrate-d1-fts.sql
+-- Existing DBs: also apply scripts/migrate-d1-fts.sql and scripts/migrate-articles-year.sql
 CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
   article_id UNINDEXED,
   language UNINDEXED,

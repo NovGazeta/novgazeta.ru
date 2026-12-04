@@ -734,12 +734,45 @@ export class SupabaseProvider implements DataProvider {
     });
     if (error) throw toSupabaseError(error);
 
-    return ((data ?? []) as Array<{ year: number | string; article_count: number | string }>)
+    const years = ((data ?? []) as Array<{ year: number | string; article_count: number | string }>)
       .map((row) => ({
         year: Number(row.year),
         count: Number(row.article_count ?? 0),
       }))
       .filter((row) => Number.isFinite(row.year) && row.count > 0);
+
+    // RPC may still group only on denormalized year=0 before backfill / old RPC.
+    if (years.length > 0) return years;
+    return this.getArchiveYearsFromPublishedAt(language);
+  }
+
+  /** Fallback while `articles.year` is unset or RPC predates COALESCE. */
+  private async getArchiveYearsFromPublishedAt(
+    language?: string
+  ): Promise<{ year: number; count: number }[]> {
+    const pageSize = 1000;
+    const counts = new Map<number, number>();
+    for (let from = 0; ; from += pageSize) {
+      let query = this.supabase
+        .from('articles')
+        .select('published_at')
+        .order('published_at', { ascending: false })
+        .range(from, from + pageSize - 1);
+      if (language) query = query.eq('language', language);
+      const { data, error } = await query;
+      if (error) throw toSupabaseError(error);
+      const rows = data ?? [];
+      for (const row of rows) {
+        const iso = String((row as { published_at?: string }).published_at ?? '');
+        const year = new Date(iso).getUTCFullYear();
+        if (!Number.isFinite(year) || year <= 0) continue;
+        counts.set(year, (counts.get(year) ?? 0) + 1);
+      }
+      if (rows.length < pageSize) break;
+    }
+    return Array.from(counts.entries())
+      .map(([year, count]) => ({ year, count }))
+      .sort((a, b) => b.year - a.year);
   }
 
   async getArticlesByYear(
@@ -748,34 +781,52 @@ export class SupabaseProvider implements DataProvider {
     pageSize: number,
     language?: string
   ): Promise<PaginatedResult<Article>> {
-    const startIso = new Date(Date.UTC(year, 0, 1, 0, 0, 0)).toISOString();
-    const endIso = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0)).toISOString();
-
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
 
     let countQuery = this.supabase
       .from('articles')
       .select('*', { count: 'exact', head: true })
-      .gte('published_at', startIso)
-      .lt('published_at', endIso);
+      .eq('year', year);
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countErr } = await countQuery;
-    if (countErr) throw toSupabaseError(countErr);
 
-    const total = count ?? 0;
+    // Missing column or empty denormalized year → filter by published_at range.
+    const usePublishedAt =
+      Boolean(countErr) ||
+      (countErr == null && (count ?? 0) === 0);
+    if (countErr && !/year/i.test(String(countErr.message ?? countErr))) {
+      throw toSupabaseError(countErr);
+    }
+
+    const startIso = new Date(Date.UTC(year, 0, 1, 0, 0, 0)).toISOString();
+    const endIso = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0)).toISOString();
+
+    let total = count ?? 0;
+    if (usePublishedAt) {
+      let fallbackCount = this.supabase
+        .from('articles')
+        .select('*', { count: 'exact', head: true })
+        .gte('published_at', startIso)
+        .lt('published_at', endIso);
+      if (language) fallbackCount = fallbackCount.eq('language', language);
+      const { count: publishedCount, error: publishedErr } = await fallbackCount;
+      if (publishedErr) throw toSupabaseError(publishedErr);
+      total = publishedCount ?? 0;
+    }
+
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
     const safePage = Math.min(requestedPage, totalPages);
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let listQuery = this.supabase
-      .from('articles')
-      .select(this.articleSelect())
-      .gte('published_at', startIso)
-      .lt('published_at', endIso)
-      .order('published_at', { ascending: false })
-      .range(from, to);
+    let listQuery = this.supabase.from('articles').select(this.articleSelect());
+    if (usePublishedAt) {
+      listQuery = listQuery.gte('published_at', startIso).lt('published_at', endIso);
+    } else {
+      listQuery = listQuery.eq('year', year);
+    }
+    listQuery = listQuery.order('published_at', { ascending: false }).range(from, to);
     if (language) listQuery = listQuery.eq('language', language);
     const { data, error } = await listQuery;
     if (error) throw toSupabaseError(error);
