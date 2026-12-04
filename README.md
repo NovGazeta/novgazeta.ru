@@ -1,14 +1,14 @@
 # Astro Herald (astro-newspaper)
 
-<!-- Keep these links. Translations will automatically update with the README. -->
-[Deutsch](https://zdoc.app/de/Saturnych/astro-newspaper) | 
-[Español](https://zdoc.app/es/Saturnych/astro-newspaper) | 
-[Français](https://zdoc.app/fr/Saturnych/astro-newspaper) | 
-[日本語](https://zdoc.app/ja/Saturnych/astro-newspaper) | 
-[한국어](https://zdoc.app/ko/Saturnych/astro-newspaper) | 
-[Português](https://zdoc.app/pt/Saturnych/astro-newspaper) | 
-[Русский](https://zdoc.app/ru/Saturnych/astro-newspaper) | 
-[中文](https://zdoc.app/zh/Saturnych/astro-newspaper)
+[**English**](./README.md) ·
+[Deutsch](./README.de.md) ·
+[Español](./README.es.md) ·
+[Français](./README.fr.md) ·
+[日本語](./README.ja.md) ·
+[한국어](./README.ko.md) ·
+[Português](./README.pt.md) ·
+[Русский](./README.ru.md) ·
+[中文](./README.zh-CN.md)
 
 Online newspaper built with [Astro](https://astro.build): articles, rubrics, tags, authors, archive, search, RSS, and sitemap.
 
@@ -95,7 +95,6 @@ npm run migrate
 npm run migrate:skip
 npm run migrate:env
 ```
-
 
 ### Media upload (Cloudflare R2 or Supabase Storage S3)
 
