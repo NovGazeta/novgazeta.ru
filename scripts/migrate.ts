@@ -14,6 +14,12 @@ import type { SqliteDb, SqliteRow } from '../src/lib/db/sqliteTypes';
 import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
 import { splitSqliteStatements } from './splitSqliteStatements';
 import {
+  ensureArticlesYearColumn,
+  ensurePostgresArticlesYear,
+  isD1TransientError,
+  wrapSqliteDbWithD1Retry,
+} from './backfillArticlesYear';
+import {
   normalizeAssetHref,
   splitAuthorsWithRoles,
   splitDelimitedField,
@@ -634,18 +640,7 @@ async function ensurePostgresSchema(client: {
     );
   }
 
-  await client.query(
-    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS year INTEGER NOT NULL DEFAULT 0`
-  );
-  await client.query(`
-    UPDATE articles
-    SET year = COALESCE(EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int, 0)
-    WHERE year = 0
-  `);
-  await client.query(`CREATE INDEX IF NOT EXISTS idx_articles_year_desc ON articles (year DESC)`);
-  await client.query(
-    `CREATE INDEX IF NOT EXISTS idx_articles_language_year_desc ON articles (language, year DESC)`
-  );
+  await ensurePostgresArticlesYear(client);
 }
 
 async function ensureSqliteDictionaryLanguage(db: {
@@ -657,179 +652,6 @@ async function ensureSqliteDictionaryLanguage(db: {
     } catch {
       // Column already exists.
     }
-  }
-}
-
-/**
- * D1: never UPDATE the whole corpus in one statement (CPU limit), and never fire
- * huge batches without pacing (10s resource window / "DB is overloaded").
- */
-const YEAR_BACKFILL_PAGE_SIZE = 40;
-/** Pause between successful year-backfill pages (D1 REST rate / resource window). */
-const YEAR_BACKFILL_PAGE_DELAY_MS = 400;
-const YEAR_BACKFILL_MAX_RETRIES = 6;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function isD1TransientError(error: unknown): boolean {
-  const message = errorMessage(error).toLowerCase();
-  return (
-    message.includes('cpu time limit') ||
-    message.includes('overloaded') ||
-    message.includes('too many resources') ||
-    message.includes('code was updated') ||
-    message.includes('network connection lost') ||
-    message.includes('d1_error') ||
-    message.includes('429') ||
-    message.includes('rate limit')
-  );
-}
-
-async function withD1Retry<T>(
-  label: string,
-  op: string,
-  run: () => Promise<T>
-): Promise<T> {
-  let attempt = 0;
-  let delayMs = 1000;
-  for (;;) {
-    try {
-      return await run();
-    } catch (error) {
-      attempt += 1;
-      if (!isD1TransientError(error) || attempt > YEAR_BACKFILL_MAX_RETRIES) throw error;
-      console.warn(
-        `[${label}] ${op}: ${errorMessage(error)} — retry ${attempt}/${YEAR_BACKFILL_MAX_RETRIES} in ${delayMs}ms`
-      );
-      await sleep(delayMs);
-      delayMs = Math.min(delayMs * 2, 15000);
-    }
-  }
-}
-
-async function backfillArticlesYearPage(db: SqliteDb, ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  // One statement per page — far cheaper than N single-row UPDATEs in a batch.
-  const placeholders = ids.map(() => '?').join(', ');
-  try {
-    await db.execute({
-      sql: `
-        UPDATE articles
-        SET year = COALESCE(CAST(strftime('%Y', published_at) AS INTEGER), 0)
-        WHERE id IN (${placeholders})
-      `,
-      args: ids,
-    });
-  } catch (error) {
-    if (!isD1TransientError(error) || ids.length === 1) throw error;
-    const mid = Math.ceil(ids.length / 2);
-    await backfillArticlesYearPage(db, ids.slice(0, mid));
-    await sleep(YEAR_BACKFILL_PAGE_DELAY_MS);
-    await backfillArticlesYearPage(db, ids.slice(mid));
-  }
-}
-
-/** Add/backfill `articles.year` on older SQLite/D1 databases (chunked + paced for D1). */
-async function ensureArticlesYearColumn(db: SqliteDb, label: string): Promise<void> {
-  try {
-    await db.execute('ALTER TABLE articles ADD COLUMN year INTEGER NOT NULL DEFAULT 0');
-    console.log(`[${label}] Added articles.year column`);
-  } catch {
-    // Column already exists.
-  }
-
-  let hitTransient = false;
-  try {
-    const pendingRes = await withD1Retry(label, 'year pending count', () =>
-      db.execute(`
-        SELECT COUNT(*) AS total
-        FROM articles
-        WHERE year IS NULL OR year = 0
-      `)
-    );
-    const pendingTotal = Number(pendingRes.rows[0]?.total ?? 0);
-    if (pendingTotal === 0) {
-      console.log(`[${label}] articles.year already backfilled — skip`);
-    } else {
-      console.log(
-        `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${YEAR_BACKFILL_PAGE_SIZE}, ${YEAR_BACKFILL_PAGE_DELAY_MS}ms pace)`
-      );
-
-      // Keyset scan so corrupt published_at (year stays 0) cannot loop forever.
-      // Indexes are created AFTER backfill so each UPDATE does not maintain year indexes.
-      let done = 0;
-      let afterId = '';
-      for (;;) {
-        const page = await withD1Retry(label, 'year backfill select', () =>
-          afterId === ''
-            ? db.execute({
-                sql: `
-                  SELECT id
-                  FROM articles
-                  WHERE year IS NULL OR year = 0
-                  ORDER BY id
-                  LIMIT ?
-                `,
-                args: [YEAR_BACKFILL_PAGE_SIZE],
-              })
-            : db.execute({
-                sql: `
-                  SELECT id
-                  FROM articles
-                  WHERE (year IS NULL OR year = 0) AND id > ?
-                  ORDER BY id
-                  LIMIT ?
-                `,
-                args: [afterId, YEAR_BACKFILL_PAGE_SIZE],
-              })
-        );
-        if (!page.rows.length) break;
-
-        const ids = page.rows.map((row) => String(row.id));
-        await withD1Retry(label, 'year backfill update', () =>
-          backfillArticlesYearPage(db, ids)
-        );
-        afterId = ids[ids.length - 1];
-        done += ids.length;
-
-        if (shouldLogProgress(done, pendingTotal, 500) || done >= pendingTotal) {
-          console.log(
-            `${formatProgressPrefix(Math.min(done, pendingTotal), pendingTotal)} [${label}] year backfill`
-          );
-        }
-
-        await sleep(YEAR_BACKFILL_PAGE_DELAY_MS);
-      }
-
-      console.log(`[${label}] articles.year backfill done (${done} rows)`);
-      if (done >= 1000) {
-        console.log(`[${label}] Waiting 8s after large year backfill before continuing…`);
-        await sleep(8000);
-      }
-    }
-  } catch (error) {
-    hitTransient = isD1TransientError(error);
-    console.warn(`[${label}] articles.year backfill skipped: ${errorMessage(error)}`);
-  }
-
-  try {
-    await withD1Retry(label, 'year indexes', async () => {
-      await db.execute('CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC)');
-      await db.execute(
-        'CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC)'
-      );
-    });
-  } catch (error) {
-    hitTransient = hitTransient || isD1TransientError(error);
-    console.warn(`[${label}] articles.year indexes skipped: ${errorMessage(error)}`);
-  }
-
-  // Let D1's 10s resource window cool down before dictionary/article writes.
-  if (hitTransient) {
-    console.warn(`[${label}] Waiting 12s after D1 overload before continuing migrate…`);
-    await sleep(12000);
   }
 }
 
@@ -1027,7 +849,7 @@ async function migrateToSqliteBackend(
   const startTime = performance.now();
 
   await ensureSqliteDictionaryLanguage(db);
-  await ensureArticlesYearColumn(db, label);
+  await ensureArticlesYearColumn(db, label, { forMigrateContinuation: true });
 
   const { uniqueRubrics, uniqueAuthors, uniqueTags } = collectUniqueEntities(articles);
   const dictsStart = performance.now();
@@ -1214,7 +1036,8 @@ async function migrateToD1(
   articles: ParsedArticle[],
   options: MigrationOptions
 ): Promise<MigrationStats> {
-  const db = createD1Client();
+  const rawDb = createD1Client();
+  const db = wrapSqliteDbWithD1Retry(rawDb, 'Cloudflare D1');
   const schemaPath = fsSync.existsSync(D1_SCHEMA_FILE) ? D1_SCHEMA_FILE : SQLITE_SCHEMA_FILE;
   await applySqliteSchemaFile(db, schemaPath, 'Cloudflare D1');
   return migrateToSqliteBackend(articles, options, db, 'Cloudflare D1');

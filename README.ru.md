@@ -76,8 +76,9 @@ npm run dev:stop
    (только DDL/триггеры — затем `npm run migrate` заполняет `articles_fts` небольшими пачками;
    один `INSERT…SELECT` по большому корпусу упирается в CPU time limit D1).
    Для существующих БД без `articles.year`: выполните [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
-   (только DDL/индексы — затем `npm run migrate` заполняет `year` небольшими пачками;
-   один `UPDATE` по большому корпусу упирается в CPU time limit D1).
+   (только DDL/индексы — архив работает через fallback на `published_at`; upserts пишут `year`.
+   Пошаговый бэкфилл: `npm run backfill:year` — один `UPDATE` по большому корпусу
+   упирается в CPU / overload D1).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
@@ -100,6 +101,8 @@ npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articl
 npm run migrate
 npm run migrate:skip
 npm run migrate:env
+npm run backfill:year      # пошаговый бэкфилл articles.year (D1/Turso/Postgres)
+npm run backfill:year:env
 ```
 
 ### Загрузка медиа (Cloudflare R2 или Supabase Storage S3)

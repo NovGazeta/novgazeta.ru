@@ -76,8 +76,9 @@ npm run dev:stop
    （仅 DDL/触发器 — 随后 `npm run migrate` 以小批次回填 `articles_fts`；
    对大型语料的一次 `INSERT…SELECT` 会触达 D1 CPU 时间限制）。
    尚无 `articles.year` 的已有库：运行 [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
-   （仅 DDL/索引 — 随后 `npm run migrate` 以小批次回填 `year`；
-   对大型语料的一次 `UPDATE` 会触达 D1 CPU 时间限制）。
+   （仅 DDL/索引 — 归档可用 `published_at` 回退；upsert 会写入 `year`。
+   分批回填：`npm run backfill:year` — 对大型语料的一次 `UPDATE`
+   会触达 D1 CPU / overload 限制）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
@@ -100,6 +101,8 @@ npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articl
 npm run migrate
 npm run migrate:skip
 npm run migrate:env
+npm run backfill:year
+npm run backfill:year:env
 ```
 
 ### 媒体上传（Cloudflare R2 或 Supabase Storage S3）
