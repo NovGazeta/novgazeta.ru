@@ -72,7 +72,9 @@ D1 **HTTP 쿼리 API**를 통해 현재 Astro/Vercel SSR 런타임에서 동작�
 
 1. [Cloudflare dashboard](https://dash.cloudflare.com/)에서 D1 데이터베이스 생성(또는 `npx wrangler d1 create masthead-news`).
 2. 스키마 적용: [`scripts/schema.d1.sql`](scripts/schema.d1.sql)(검색용 FTS5 포함).
-   FTS가 없는 기존 DB는 [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)도 실행하세요.
+   FTS가 없는 기존 DB는 [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)도 실행
+   (DDL/트리거만 — 이후 `npm run migrate`가 `articles_fts`를 작은 배치로 채웁니다.
+   큰 코퍼스에 대한 단일 `INSERT…SELECT`는 D1 CPU 시간 제한에 걸립니다).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

@@ -72,7 +72,9 @@ Funktioniert aus der aktuellen Astro/Vercel-SSR-Laufzeit über die D1-**HTTP que
 
 1. D1-Datenbank im [Cloudflare-Dashboard](https://dash.cloudflare.com/) anlegen (oder `npx wrangler d1 create masthead-news`).
 2. Schema anwenden: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (inkl. FTS5 für Suche).
-   Bestehende DBs ohne FTS: zusätzlich [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql) ausführen.
+   Bestehende DBs ohne FTS: zusätzlich [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
+   (nur DDL/Trigger — danach füllt `npm run migrate` `articles_fts` in kleinen Batches;
+   ein einzelnes `INSERT…SELECT` über ein großes Korpus trifft D1-CPU-Zeitlimits).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

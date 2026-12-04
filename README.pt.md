@@ -72,7 +72,9 @@ Funciona no runtime Astro/Vercel SSR atual via **API HTTP de consultas** do D1 (
 
 1. Crie uma base D1 no [Cloudflare dashboard](https://dash.cloudflare.com/) (ou `npx wrangler d1 create masthead-news`).
 2. Aplique o schema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (inclui FTS5 para busca).
-   Bases existentes sem FTS: execute também [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql).
+   Bases existentes sem FTS: execute também [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
+   (apenas DDL/triggers — depois `npm run migrate` preenche `articles_fts` em lotes pequenos;
+   um único `INSERT…SELECT` sobre um corpus grande atinge o limite de CPU do D1).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

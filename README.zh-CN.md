@@ -72,7 +72,9 @@ npm run dev:stop
 
 1. 在 [Cloudflare dashboard](https://dash.cloudflare.com/) 创建 D1 数据库（或 `npx wrangler d1 create masthead-news`）。
 2. 应用模式：[`scripts/schema.d1.sql`](scripts/schema.d1.sql)（含用于搜索的 FTS5）。
-   尚无 FTS 的已有库：另运行 [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)。
+   尚无 FTS 的已有库：另运行 [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
+   （仅 DDL/触发器 — 随后 `npm run migrate` 以小批次回填 `articles_fts`；
+   对大型语料的一次 `INSERT…SELECT` 会触达 D1 CPU 时间限制）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

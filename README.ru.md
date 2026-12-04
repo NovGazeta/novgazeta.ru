@@ -72,7 +72,9 @@ npm run dev:stop
 
 1. Создайте базу D1 в [панели Cloudflare](https://dash.cloudflare.com/) (или `npx wrangler d1 create masthead-news`).
 2. Примените схему: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (включая FTS5 для поиска).
-   Для существующих БД без FTS: также выполните [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql).
+   Для существующих БД без FTS: также выполните [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
+   (только DDL/триггеры — затем `npm run migrate` заполняет `articles_fts` небольшими пачками;
+   один `INSERT…SELECT` по большому корпусу упирается в CPU time limit D1).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

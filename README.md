@@ -72,7 +72,9 @@ Works from the current Astro/Vercel SSR runtime via the D1 **HTTP query API** (s
 
 1. Create a D1 database in the [Cloudflare dashboard](https://dash.cloudflare.com/) (or `npx wrangler d1 create masthead-news`).
 2. Apply schema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (includes FTS5 for search).
-   Existing DBs without FTS: also run [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql).
+   Existing DBs without FTS: also run [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
+   (DDL/triggers only — then `npm run migrate` backfills `articles_fts` in small batches; a single
+   `INSERT…SELECT` over a large corpus hits D1 CPU time limits).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

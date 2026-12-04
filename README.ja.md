@@ -72,7 +72,9 @@ D1 **HTTP クエリ API** 経由で、現在の Astro/Vercel SSR ランタイム
 
 1. [Cloudflare dashboard](https://dash.cloudflare.com/) で D1 データベースを作成（または `npx wrangler d1 create masthead-news`）。
 2. スキーマ適用: [`scripts/schema.d1.sql`](scripts/schema.d1.sql)（検索用 FTS5 を含む）。
-   FTS のない既存 DB は [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql) も実行してください。
+   FTS のない既存 DB は [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql) も実行
+   （DDL/トリガーのみ — その後 `npm run migrate` が `articles_fts` を小さなバッチで埋めます。
+   大きなコーパスへの単一 `INSERT…SELECT` は D1 の CPU 時間制限に当たります）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
