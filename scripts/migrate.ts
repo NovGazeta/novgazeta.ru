@@ -12,6 +12,7 @@ import { Pool } from 'pg';
 import { createD1Client } from '../src/lib/db/d1Client';
 import type { SqliteDb } from '../src/lib/db/sqliteTypes';
 import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
+import { splitSqliteStatements } from './splitSqliteStatements';
 import {
   normalizeAssetHref,
   splitAuthorsWithRoles,
@@ -458,22 +459,47 @@ async function applySqliteSchemaFile(
     return;
   }
   const raw = await fs.readFile(schemaPath, 'utf-8');
-  const statements = raw
-    .split(';')
-    .map((chunk) =>
-      chunk
-        .split('\n')
-        .filter((line) => !line.trim().startsWith('--'))
-        .join('\n')
-        .trim()
-    )
-    .filter(Boolean);
+  const statements = splitSqliteStatements(raw);
 
   console.log(
     `[${label}] Applying schema (${statements.length} statements) from ${path.basename(schemaPath)}...`
   );
   for (const sql of statements) {
     await db.execute(sql);
+  }
+}
+
+const SQLITE_FTS_MIGRATE_FILE = path.resolve(process.cwd(), 'scripts/migrate-d1-fts.sql');
+
+/** Ensure `articles_fts` exists and matches `articles` (D1 / Turso search index). */
+async function rebuildArticlesFts(db: SqliteDb, label: string): Promise<void> {
+  try {
+    const probe = await db.execute({
+      sql: `
+        SELECT 1 AS ok
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'articles_fts'
+        LIMIT 1
+      `,
+    });
+    if (!probe.rows.length) {
+      if (fsSync.existsSync(SQLITE_FTS_MIGRATE_FILE)) {
+        await applySqliteSchemaFile(db, SQLITE_FTS_MIGRATE_FILE, `${label} FTS`);
+      } else {
+        console.warn(`[${label}] articles_fts missing and migrate-d1-fts.sql not found — skip`);
+        return;
+      }
+    } else {
+      await db.execute('DELETE FROM articles_fts');
+      await db.execute(`
+        INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
+        SELECT id, language, title, subtitle, genre, plain_text FROM articles
+      `);
+    }
+    console.log(`[${label}] FTS index ready`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[${label}] FTS rebuild skipped: ${message}`);
   }
 }
 
@@ -676,6 +702,8 @@ async function migrateToSqliteBackend(
   console.log(
     `[${label}] Обработка статей завершена за ${formatDurationMs(performance.now() - articlesStart)} (${formatStatsSummary(stats)})`
   );
+
+  await rebuildArticlesFts(db, label);
 
   console.log(
     `${label}: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}, статей — ${articles.length} [${formatStatsSummary(stats)}] (этап: ${formatDurationMs(performance.now() - startTime)})`

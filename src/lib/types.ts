@@ -125,12 +125,17 @@ export interface DataProvider {
     language?: string
   ): Promise<PaginatedResult<Article>>;
   /** When `language` is set, search only that locale’s articles. */
-  searchArticles(query: string, language?: string): Promise<Article[]>;
+  searchArticles(
+    query: string,
+    language?: string,
+    options?: SearchQueryOptions
+  ): Promise<Article[]>;
   searchArticlesPaginated(
     query: string,
     page: number,
     pageSize: number,
-    language?: string
+    language?: string,
+    options?: SearchQueryOptions
   ): Promise<PaginatedResult<Article>>;
   /**
    * Articles for RSS / sitemap. When `language` is set, only that locale.
@@ -138,6 +143,15 @@ export interface DataProvider {
    */
   getAllArticlesForFeeds(language?: string, options?: FeedQueryOptions): Promise<Article[]>;
 }
+
+/** Options for article search (UI cards vs agent passages). */
+export type SearchQueryOptions = {
+  /**
+   * When false (default), skip `content_html` / plain text — enough for listing cards.
+   * Pass true for Search for Agents passages.
+   */
+  includeBody?: boolean;
+};
 
 /** Options for corpus-wide feed/sitemap queries (avoid pulling full HTML on D1). */
 export type FeedQueryOptions = {

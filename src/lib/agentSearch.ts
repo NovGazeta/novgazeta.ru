@@ -175,7 +175,10 @@ export async function runAgentSearch(
 
   const provider = getDataProvider();
   // Cap candidates so D1/SQLite hydrate (`IN (…)`) stays under bind limits and responses stay fast.
-  const page = await provider.searchArticlesPaginated(q, 1, AGENT_SEARCH_CANDIDATE_LIMIT);
+  // includeBody: passages need plain_text / HTML (UI search omits bodies by default).
+  const page = await provider.searchArticlesPaginated(q, 1, AGENT_SEARCH_CANDIDATE_LIMIT, undefined, {
+    includeBody: true,
+  });
   // Newest first (same as /search). Score is kept for the Markdown `(score:)` field + threshold filter.
   const ranked = page.items
     .map((article) => ({ article, score: scoreArticleForQuery(article, q) }))

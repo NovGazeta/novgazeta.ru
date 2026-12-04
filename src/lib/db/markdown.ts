@@ -13,6 +13,7 @@ import type {
   PaginatedResult,
   Rubric,
   RubricWithCount,
+  SearchQueryOptions,
   Tag,
   TagWithCount,
 } from '@/lib/types';
@@ -511,12 +512,16 @@ export class MarkdownProvider implements DataProvider {
     return this.paginate(filtered, page, pageSize);
   }
 
-  async searchArticles(query: string, language?: string): Promise<Article[]> {
+  async searchArticles(
+    query: string,
+    language?: string,
+    options?: SearchQueryOptions
+  ): Promise<Article[]> {
     const q = query.trim().toLowerCase();
     if (!q) return [];
     const all = await this.loadAll();
     const scoped = language ? all.filter((a) => a.language === language) : all;
-    return scoped
+    const matched = scoped
       .filter(
         (a) =>
           a.title.toLowerCase().includes(q) ||
@@ -528,15 +533,18 @@ export class MarkdownProvider implements DataProvider {
           (a.rawText && a.rawText.toLowerCase().includes(q))
       )
       .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime());
+    if (options?.includeBody === true) return matched;
+    return matched.map((a) => ({ ...a, contentHtml: '', rawText: undefined }));
   }
 
   async searchArticlesPaginated(
     query: string,
     page: number,
     pageSize: number,
-    language?: string
+    language?: string,
+    options?: SearchQueryOptions
   ): Promise<PaginatedResult<Article>> {
-    const matched = await this.searchArticles(query, language);
+    const matched = await this.searchArticles(query, language, options);
     return this.paginate(matched, page, pageSize);
   }
 

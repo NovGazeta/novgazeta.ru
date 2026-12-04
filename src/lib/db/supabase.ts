@@ -10,6 +10,7 @@ import type {
   PaginatedResult,
   Rubric,
   RubricWithCount,
+  SearchQueryOptions,
   Tag,
   TagWithCount,
 } from '@/lib/types';
@@ -789,7 +790,16 @@ export class SupabaseProvider implements DataProvider {
     };
   }
 
-  async searchArticles(query: string, language?: string): Promise<Article[]> {
+  private withoutSearchBody(articles: Article[], options?: SearchQueryOptions): Article[] {
+    if (options?.includeBody === true) return articles;
+    return articles.map((a) => ({ ...a, contentHtml: '', rawText: undefined }));
+  }
+
+  async searchArticles(
+    query: string,
+    language?: string,
+    options?: SearchQueryOptions
+  ): Promise<Article[]> {
     const q = query.trim();
     if (!q) return [];
 
@@ -806,18 +816,20 @@ export class SupabaseProvider implements DataProvider {
       ((data ?? []) as unknown as SupabaseArticleRow[]).map((row) => [row.id, row])
     );
     // Prefer RPC order (published_at desc); re-sort defensively if the function is outdated.
-    return ids
+    const items = ids
       .map((id) => byId.get(id))
       .filter((row): row is SupabaseArticleRow => Boolean(row))
       .map((row) => this.mapArticle(row))
       .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime());
+    return this.withoutSearchBody(items, options);
   }
 
   async searchArticlesPaginated(
     query: string,
     page: number,
     pageSize: number,
-    language?: string
+    language?: string,
+    options?: SearchQueryOptions
   ): Promise<PaginatedResult<Article>> {
     const q = query.trim();
     const safePageSize = Math.max(1, pageSize);
@@ -879,7 +891,7 @@ export class SupabaseProvider implements DataProvider {
       .sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime());
 
     return {
-      items,
+      items: this.withoutSearchBody(items, options),
       total,
       page: safePage,
       pageSize: safePageSize,

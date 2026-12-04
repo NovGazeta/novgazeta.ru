@@ -9,6 +9,7 @@ import type {
   PaginatedResult,
   Rubric,
   RubricWithCount,
+  SearchQueryOptions,
   Tag,
   TagWithCount,
 } from '@/lib/types';
@@ -984,7 +985,16 @@ export class PostgresProvider implements DataProvider {
     };
   }
 
-  async searchArticles(query: string, language?: string): Promise<Article[]> {
+  private withoutSearchBody(articles: Article[], options?: SearchQueryOptions): Article[] {
+    if (options?.includeBody === true) return articles;
+    return articles.map((a) => ({ ...a, contentHtml: '', rawText: undefined }));
+  }
+
+  async searchArticles(
+    query: string,
+    language?: string,
+    options?: SearchQueryOptions
+  ): Promise<Article[]> {
     const q = query.trim();
     if (!q) return [];
 
@@ -1004,14 +1014,18 @@ export class PostgresProvider implements DataProvider {
       args
     );
 
-    return res.rows.map((row) => this.mapRow(row));
+    return this.withoutSearchBody(
+      res.rows.map((row) => this.mapRow(row)),
+      options
+    );
   }
 
   async searchArticlesPaginated(
     query: string,
     page: number,
     pageSize: number,
-    language?: string
+    language?: string,
+    options?: SearchQueryOptions
   ): Promise<PaginatedResult<Article>> {
     const q = query.trim();
     const safePageSize = Math.max(1, pageSize);
@@ -1068,7 +1082,10 @@ export class PostgresProvider implements DataProvider {
     );
 
     return {
-      items: rowsRes.rows.map((row) => this.mapRow(row)),
+      items: this.withoutSearchBody(
+        rowsRes.rows.map((row) => this.mapRow(row)),
+        options
+      ),
       total,
       page: safePage,
       pageSize: safePageSize,
