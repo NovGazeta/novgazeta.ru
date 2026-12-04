@@ -748,17 +748,13 @@ export class SupabaseProvider implements DataProvider {
     pageSize: number,
     language?: string
   ): Promise<PaginatedResult<Article>> {
-    const startIso = new Date(Date.UTC(year, 0, 1, 0, 0, 0)).toISOString();
-    const endIso = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0)).toISOString();
-
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
 
     let countQuery = this.supabase
       .from('articles')
       .select('*', { count: 'exact', head: true })
-      .gte('published_at', startIso)
-      .lt('published_at', endIso);
+      .eq('year', year);
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countErr } = await countQuery;
     if (countErr) throw toSupabaseError(countErr);
@@ -772,8 +768,7 @@ export class SupabaseProvider implements DataProvider {
     let listQuery = this.supabase
       .from('articles')
       .select(this.articleSelect())
-      .gte('published_at', startIso)
-      .lt('published_at', endIso)
+      .eq('year', year)
       .order('published_at', { ascending: false })
       .range(from, to);
     if (language) listQuery = listQuery.eq('language', language);

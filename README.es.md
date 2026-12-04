@@ -55,7 +55,7 @@ Fuentes: subconjuntos `@fontsource` solo para cyrillic / cyrillic-ext / latin. E
 ### Configuración de Supabase
 
 1. Cree un proyecto en [Supabase](https://supabase.com).
-2. Abra **SQL Editor**, pegue y ejecute el archivo bootstrap único [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql) (tablas, FTS, RPCs, RLS, recarga de schema-cache).
+2. Abra **SQL Editor**, pegue y ejecute el archivo bootstrap único [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql) (tablas, FTS, RPCs, RLS, recarga de schema-cache). Vuelva a ejecutarlo con seguridad en proyectos antiguos para añadir/rellenar `articles.year` del archivo.
 3. Env para la app (`PUBLIC_DATA_SOURCE=supabase`):
    - `PRIVATE_SUPABASE_URL` — URL del proyecto
    - `PRIVATE_SUPABASE_KEY` — clave **anon / publishable** (solo lectura vía RLS)
@@ -71,15 +71,18 @@ Ese archivo es la única fuente de verdad SQL de Supabase: `search_vector` + `se
 Funciona desde el runtime SSR actual de Astro/Vercel mediante la **HTTP query API** de D1 (mismo esquema SQLite que Turso).
 
 1. Cree una base D1 en el [panel de Cloudflare](https://dash.cloudflare.com/) (o `npx wrangler d1 create masthead-news`).
-2. Aplique el esquema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (incluye FTS5 para búsqueda).
+2. Aplique el esquema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (incluye FTS5 para búsqueda y `articles.year` para el archivo).
    Bases existentes sin FTS: ejecute también [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
    (solo DDL/triggers — luego `npm run migrate` rellena `articles_fts` en lotes pequeños;
    un solo `INSERT…SELECT` sobre un corpus grande choca con el límite de CPU de D1).
+   Bases existentes sin `articles.year`: ejecute [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
+   (o deje que `npm run migrate` añada y rellene la columna).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
 # existing DB upgrade:
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-d1-fts.sql
+npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articles-year.sql
 ```
 
 3. Env (`PUBLIC_DATA_SOURCE=d1`):

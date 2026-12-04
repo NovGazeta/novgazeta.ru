@@ -55,7 +55,7 @@ npm run dev:stop
 ### Supabase 配置
 
 1. 在 [Supabase](https://supabase.com) 创建项目。
-2. 打开 **SQL Editor**，粘贴并运行唯一引导文件 [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql)（表、FTS、RPC、RLS、模式缓存重载）。
+2. 打开 **SQL Editor**，粘贴并运行唯一引导文件 [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql)（表、FTS、RPC、RLS、模式缓存重载）。可在旧项目上安全重跑，以添加/回填归档用的 `articles.year`。
 3. 应用环境变量（`PUBLIC_DATA_SOURCE=supabase`）：
    - `PRIVATE_SUPABASE_URL` — 项目 URL
    - `PRIVATE_SUPABASE_KEY` — **anon / publishable** 密钥（经 RLS 只读）
@@ -71,15 +71,18 @@ npm run dev:stop
 通过 D1 **HTTP 查询 API** 在当前 Astro/Vercel SSR 运行时中工作（与 Turso 相同的 SQLite 模式）。
 
 1. 在 [Cloudflare dashboard](https://dash.cloudflare.com/) 创建 D1 数据库（或 `npx wrangler d1 create masthead-news`）。
-2. 应用模式：[`scripts/schema.d1.sql`](scripts/schema.d1.sql)（含用于搜索的 FTS5）。
+2. 应用模式：[`scripts/schema.d1.sql`](scripts/schema.d1.sql)（含用于搜索的 FTS5 与归档用的 `articles.year`）。
    尚无 FTS 的已有库：另运行 [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
    （仅 DDL/触发器 — 随后 `npm run migrate` 以小批次回填 `articles_fts`；
    对大型语料的一次 `INSERT…SELECT` 会触达 D1 CPU 时间限制）。
+   尚无 `articles.year` 的已有库：运行 [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
+   （或让 `npm run migrate` 自动添加并回填该列）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
 # existing DB upgrade:
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-d1-fts.sql
+npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articles-year.sql
 ```
 
 3. 环境变量（`PUBLIC_DATA_SOURCE=d1`）：

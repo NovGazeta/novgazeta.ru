@@ -894,21 +894,18 @@ export class TursoProvider implements DataProvider {
     const res = language
       ? await this.db.execute({
           sql: `
-            SELECT
-              CAST(strftime('%Y', published_at) AS INTEGER) AS year,
-              COUNT(*) AS count
+            SELECT year, COUNT(*) AS count
             FROM articles
-            WHERE language = ?
+            WHERE language = ? AND year > 0
             GROUP BY year
             ORDER BY year DESC
           `,
           args: [language],
         })
       : await this.db.execute(`
-          SELECT
-            CAST(strftime('%Y', published_at) AS INTEGER) AS year,
-            COUNT(*) AS count
+          SELECT year, COUNT(*) AS count
           FROM articles
+          WHERE year > 0
           GROUP BY year
           ORDER BY year DESC
         `);
@@ -925,15 +922,14 @@ export class TursoProvider implements DataProvider {
     pageSize: number,
     language?: string
   ): Promise<PaginatedResult<Article>> {
-    const yearStr = String(year);
     const countRes = language
       ? await this.db.execute({
-          sql: `SELECT COUNT(*) AS total FROM articles WHERE strftime('%Y', published_at) = ? AND language = ?`,
-          args: [yearStr, language],
+          sql: `SELECT COUNT(*) AS total FROM articles WHERE year = ? AND language = ?`,
+          args: [year, language],
         })
       : await this.db.execute({
-          sql: `SELECT COUNT(*) AS total FROM articles WHERE strftime('%Y', published_at) = ?`,
-          args: [yearStr],
+          sql: `SELECT COUNT(*) AS total FROM articles WHERE year = ?`,
+          args: [year],
         });
     const total = Number(countRes.rows[0]?.total ?? 0);
     const safePageSize = Math.max(1, pageSize);
@@ -945,20 +941,20 @@ export class TursoProvider implements DataProvider {
       ? await this.db.execute({
           sql: `
             ${this.baseSelectSql()}
-            WHERE strftime('%Y', a.published_at) = ? AND a.language = ?
+            WHERE a.year = ? AND a.language = ?
             ORDER BY a.published_at DESC
             LIMIT ? OFFSET ?
           `,
-          args: [yearStr, language, safePageSize, offset],
+          args: [year, language, safePageSize, offset],
         })
       : await this.db.execute({
           sql: `
             ${this.baseSelectSql()}
-            WHERE strftime('%Y', a.published_at) = ?
+            WHERE a.year = ?
             ORDER BY a.published_at DESC
             LIMIT ? OFFSET ?
           `,
-          args: [yearStr, safePageSize, offset],
+          args: [year, safePageSize, offset],
         });
 
     return {

@@ -902,11 +902,9 @@ export class PostgresProvider implements DataProvider {
           count: string | number;
         }>(
           `
-            SELECT
-              EXTRACT(YEAR FROM published_at)::int AS year,
-              COUNT(*)::int AS count
+            SELECT year, COUNT(*)::int AS count
             FROM articles
-            WHERE language = $1
+            WHERE language = $1 AND year > 0
             GROUP BY year
             ORDER BY year DESC
           `,
@@ -916,10 +914,9 @@ export class PostgresProvider implements DataProvider {
           year: string | number;
           count: string | number;
         }>(`
-          SELECT
-            EXTRACT(YEAR FROM published_at)::int AS year,
-            COUNT(*)::int AS count
+          SELECT year, COUNT(*)::int AS count
           FROM articles
+          WHERE year > 0
           GROUP BY year
           ORDER BY year DESC
         `);
@@ -936,20 +933,17 @@ export class PostgresProvider implements DataProvider {
     pageSize: number,
     language?: string
   ): Promise<PaginatedResult<Article>> {
-    const startIso = new Date(Date.UTC(year, 0, 1, 0, 0, 0)).toISOString();
-    const endIso = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0)).toISOString();
-
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
 
     const countRes = language
       ? await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE published_at >= $1 AND published_at < $2 AND language = $3',
-          [startIso, endIso, language]
+          'SELECT COUNT(*)::int AS total FROM articles WHERE year = $1 AND language = $2',
+          [year, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE published_at >= $1 AND published_at < $2',
-          [startIso, endIso]
+          'SELECT COUNT(*)::int AS total FROM articles WHERE year = $1',
+          [year]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
@@ -960,20 +954,20 @@ export class PostgresProvider implements DataProvider {
       ? await this.pool.query<PgArticleRow>(
           `
             ${this.baseSelectSql()}
-            WHERE a.published_at >= $1 AND a.published_at < $2 AND a.language = $3
+            WHERE a.year = $1 AND a.language = $2
             ORDER BY a.published_at DESC
-            LIMIT $4 OFFSET $5
+            LIMIT $3 OFFSET $4
           `,
-          [startIso, endIso, language, safePageSize, offset]
+          [year, language, safePageSize, offset]
         )
       : await this.pool.query<PgArticleRow>(
           `
             ${this.baseSelectSql()}
-            WHERE a.published_at >= $1 AND a.published_at < $2
+            WHERE a.year = $1
             ORDER BY a.published_at DESC
-            LIMIT $3 OFFSET $4
+            LIMIT $2 OFFSET $3
           `,
-          [startIso, endIso, safePageSize, offset]
+          [year, safePageSize, offset]
         );
 
     return {

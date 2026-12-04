@@ -66,6 +66,8 @@ create table if not exists public.articles (
   plain_text text not null default '',
   published_at timestamptz not null,
   updated_at timestamptz,
+  -- UTC calendar year of published_at — denormalized for archive listings.
+  year integer not null default 0,
   rubric_id text not null references public.rubrics(id) on delete restrict,
   genre text not null default '',
   cover_image text,
@@ -93,6 +95,21 @@ create table if not exists public.article_tags (
 
 create index if not exists idx_articles_published_at
   on public.articles (published_at desc);
+
+-- Upgrade older installs that predate articles.year (CREATE TABLE IF NOT EXISTS
+-- does not add columns to existing tables).
+alter table public.articles
+  add column if not exists year integer not null default 0;
+
+update public.articles
+set year = extract(year from published_at at time zone 'UTC')::int
+where year = 0;
+
+create index if not exists idx_articles_year
+  on public.articles (year desc);
+
+create index if not exists idx_articles_language_year
+  on public.articles (language, year desc);
 
 create index if not exists idx_articles_language_published
   on public.articles (language, published_at desc);
@@ -362,12 +379,13 @@ security invoker
 set search_path = public
 as $$
   select
-    extract(year from a.published_at at time zone 'utc')::integer as year,
+    a.year,
     count(*)::bigint as article_count
   from public.articles a
-  where p_language is null or a.language = p_language
-  group by 1
-  order by 1 desc;
+  where (p_language is null or a.language = p_language)
+    and a.year > 0
+  group by a.year
+  order by a.year desc;
 $$;
 
 grant execute on function public.get_archive_years(text)

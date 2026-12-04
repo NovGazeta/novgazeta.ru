@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS articles (
   plain_text TEXT NOT NULL DEFAULT '',
   published_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ,
+  -- UTC calendar year of published_at — denormalized for archive listings.
+  year INTEGER NOT NULL DEFAULT 0,
   rubric_id TEXT REFERENCES rubrics(id) ON DELETE SET NULL,
   genre TEXT NOT NULL DEFAULT '',
   cover_image TEXT,
@@ -59,6 +61,12 @@ CREATE TABLE IF NOT EXISTS article_tags (
 
 CREATE INDEX IF NOT EXISTS idx_articles_published_at_desc
   ON articles (published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_articles_year_desc
+  ON articles (year DESC);
+
+CREATE INDEX IF NOT EXISTS idx_articles_language_year_desc
+  ON articles (language, year DESC);
 
 CREATE INDEX IF NOT EXISTS idx_articles_rubric_published_desc
   ON articles (rubric_id, published_at DESC);
