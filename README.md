@@ -1,5 +1,15 @@
 # Astro Herald (astro-newspaper)
 
+[**English**](./README.md) ·
+[Deutsch](./README.de.md) ·
+[Español](./README.es.md) ·
+[Français](./README.fr.md) ·
+[日本語](./README.ja.md) ·
+[한국어](./README.ko.md) ·
+[Português](./README.pt.md) ·
+[Русский](./README.ru.md) ·
+[中文](./README.zh-CN.md)
+
 Online newspaper built with [Astro](https://astro.build): articles, rubrics, tags, authors, archive, search, RSS, and sitemap.
 
 ## Requirements
@@ -62,7 +72,9 @@ Works from the current Astro/Vercel SSR runtime via the D1 **HTTP query API** (s
 
 1. Create a D1 database in the [Cloudflare dashboard](https://dash.cloudflare.com/) (or `npx wrangler d1 create masthead-news`).
 2. Apply schema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (includes FTS5 for search).
-   Existing DBs without FTS: also run [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql).
+   Existing DBs without FTS: also run [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)
+   (DDL/triggers only — then `npm run migrate` backfills `articles_fts` in small batches; a single
+   `INSERT…SELECT` over a large corpus hits D1 CPU time limits).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
@@ -85,7 +97,6 @@ npm run migrate
 npm run migrate:skip
 npm run migrate:env
 ```
-
 
 ### Media upload (Cloudflare R2 or Supabase Storage S3)
 

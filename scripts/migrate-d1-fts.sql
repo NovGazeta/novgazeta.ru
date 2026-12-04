@@ -4,6 +4,11 @@
 -- Fresh installs already get this from schema.d1.sql / schema.sqlite.sql.
 -- Existing D1 example:
 --   npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-d1-fts.sql
+--
+-- NOTE: Do NOT bulk INSERT…SELECT the whole corpus here — D1 hits CPU time limits
+-- on large `plain_text` backfills. After applying this file, run:
+--   PUBLIC_DATA_SOURCE=d1 npm run migrate
+-- (or migrate:skip). The migrate script backfills articles_fts in small batches.
 -- =============================================================================
 
 CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
@@ -15,11 +20,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
   plain_text,
   tokenize = 'unicode61 remove_diacritics 2'
 );
-
--- Idempotent rebuild: clear then backfill from articles.
-DELETE FROM articles_fts;
-INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
-SELECT id, language, title, subtitle, genre, plain_text FROM articles;
 
 DROP TRIGGER IF EXISTS articles_fts_ai;
 DROP TRIGGER IF EXISTS articles_fts_ad;

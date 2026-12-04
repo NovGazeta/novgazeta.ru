@@ -654,32 +654,169 @@ async function applySqliteSchemaFile(
 
 const SQLITE_FTS_MIGRATE_FILE = path.resolve(process.cwd(), 'scripts/migrate-d1-fts.sql');
 
-/** Ensure `articles_fts` exists and matches `articles` (D1 / Turso search index). */
+/** D1 CPU limit: keep FTS backfill batches small (plain_text can be large). */
+const FTS_BACKFILL_PAGE_SIZE = 25;
+
+function isD1CpuLimitError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes('cpu time limit') ||
+    message.includes('code was updated') ||
+    message.includes('network connection lost') ||
+    message.includes('d1_error')
+  );
+}
+
+async function ensureArticlesFtsSchema(db: SqliteDb, label: string): Promise<void> {
+  const probe = await db.execute({
+    sql: `
+      SELECT 1 AS ok
+      FROM sqlite_master
+      WHERE type = 'table' AND name = 'articles_fts'
+      LIMIT 1
+    `,
+  });
+  if (probe.rows.length) return;
+
+  if (!fsSync.existsSync(SQLITE_FTS_MIGRATE_FILE)) {
+    throw new Error('articles_fts missing and migrate-d1-fts.sql not found');
+  }
+
+  // Apply DDL/triggers only — never the bulk INSERT…SELECT (hits D1 CPU limits).
+  const raw = await fs.readFile(SQLITE_FTS_MIGRATE_FILE, 'utf-8');
+  const statements = splitSqliteStatements(raw).filter((sql) => {
+    const normalized = sql.replace(/\s+/g, ' ').trim().toUpperCase();
+    if (normalized.startsWith('DELETE FROM ARTICLES_FTS')) return false;
+    if (normalized.startsWith('INSERT INTO ARTICLES_FTS') && normalized.includes('SELECT')) {
+      return false;
+    }
+    return true;
+  });
+
+  console.log(`[${label}] Creating articles_fts (${statements.length} DDL statements)...`);
+  for (const sql of statements) {
+    await db.execute(sql);
+  }
+}
+
+async function clearArticlesFts(db: SqliteDb): Promise<void> {
+  try {
+    // FTS5 special command — cheaper than DELETE FROM on large indexes.
+    await db.execute(`INSERT INTO articles_fts(articles_fts) VALUES('delete-all')`);
+    return;
+  } catch {
+    // Fallback: delete in pages by article_id.
+  }
+
+  for (;;) {
+    const page = await db.execute(
+      'SELECT article_id FROM articles_fts LIMIT 50'
+    );
+    if (!page.rows.length) break;
+    await executeSqliteBatch(
+      db,
+      page.rows.map((row) => ({
+        sql: 'DELETE FROM articles_fts WHERE article_id = ?',
+        args: [String(row.article_id)],
+      }))
+    );
+  }
+}
+
+async function insertFtsPageWithRetry(db: SqliteDb, stmts: SqliteStmt[]): Promise<void> {
+  if (stmts.length === 0) return;
+  try {
+    await executeSqliteBatch(db, stmts);
+  } catch (error) {
+    if (!isD1CpuLimitError(error) || stmts.length === 1) throw error;
+    const mid = Math.ceil(stmts.length / 2);
+    await insertFtsPageWithRetry(db, stmts.slice(0, mid));
+    await insertFtsPageWithRetry(db, stmts.slice(mid));
+  }
+}
+
+/**
+ * Ensure `articles_fts` exists and matches `articles`.
+ * D1: never rebuild the whole corpus in one SQL statement (CPU time limit).
+ */
 async function rebuildArticlesFts(db: SqliteDb, label: string): Promise<void> {
   try {
-    const probe = await db.execute({
-      sql: `
-        SELECT 1 AS ok
-        FROM sqlite_master
-        WHERE type = 'table' AND name = 'articles_fts'
-        LIMIT 1
-      `,
-    });
-    if (!probe.rows.length) {
-      if (fsSync.existsSync(SQLITE_FTS_MIGRATE_FILE)) {
-        await applySqliteSchemaFile(db, SQLITE_FTS_MIGRATE_FILE, `${label} FTS`);
-      } else {
-        console.warn(`[${label}] articles_fts missing and migrate-d1-fts.sql not found — skip`);
-        return;
-      }
-    } else {
-      await db.execute('DELETE FROM articles_fts');
-      await db.execute(`
-        INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
-        SELECT id, language, title, subtitle, genre, plain_text FROM articles
-      `);
+    await ensureArticlesFtsSchema(db, label);
+
+    const articlesCountRes = await db.execute('SELECT COUNT(*) AS total FROM articles');
+    const articlesTotal = Number(articlesCountRes.rows[0]?.total ?? 0);
+    const ftsCountRes = await db.execute('SELECT COUNT(*) AS total FROM articles_fts');
+    const ftsTotal = Number(ftsCountRes.rows[0]?.total ?? 0);
+
+    // Article upserts keep FTS in sync via triggers — skip full rebuild when already aligned.
+    if (articlesTotal > 0 && ftsTotal === articlesTotal) {
+      console.log(
+        `[${label}] FTS index already in sync (${articlesTotal} rows) — skip rebuild`
+      );
+      return;
     }
-    console.log(`[${label}] FTS index ready`);
+
+    console.log(
+      `[${label}] FTS rebuild: articles=${articlesTotal}, fts=${ftsTotal} (chunked backfill)`
+    );
+    await clearArticlesFts(db);
+
+    let done = 0;
+    let afterId = '';
+    while (done < articlesTotal || articlesTotal === 0) {
+      const page =
+        afterId === ''
+          ? await db.execute({
+              sql: `
+                SELECT id, language, title, subtitle, genre, plain_text
+                FROM articles
+                ORDER BY id
+                LIMIT ?
+              `,
+              args: [FTS_BACKFILL_PAGE_SIZE],
+            })
+          : await db.execute({
+              sql: `
+                SELECT id, language, title, subtitle, genre, plain_text
+                FROM articles
+                WHERE id > ?
+                ORDER BY id
+                LIMIT ?
+              `,
+              args: [afterId, FTS_BACKFILL_PAGE_SIZE],
+            });
+
+      if (!page.rows.length) break;
+
+      const stmts: SqliteStmt[] = page.rows.map((row) => ({
+        sql: `
+          INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `,
+        args: [
+          String(row.id),
+          String(row.language ?? 'en'),
+          String(row.title ?? ''),
+          String(row.subtitle ?? ''),
+          String(row.genre ?? ''),
+          String(row.plain_text ?? ''),
+        ],
+      }));
+
+      await insertFtsPageWithRetry(db, stmts);
+      afterId = String(page.rows[page.rows.length - 1].id);
+      done += page.rows.length;
+
+      if (shouldLogProgress(done, Math.max(articlesTotal, done), 100) || done >= articlesTotal) {
+        console.log(
+          `${formatProgressPrefix(done, Math.max(articlesTotal, done))} [${label}] FTS backfill`
+        );
+      }
+
+      if (articlesTotal === 0) break;
+    }
+
+    console.log(`[${label}] FTS index ready (${done} rows)`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[${label}] FTS rebuild skipped: ${message}`);
