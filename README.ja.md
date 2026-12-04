@@ -76,8 +76,9 @@ D1 **HTTP クエリ API** 経由で、現在の Astro/Vercel SSR ランタイム
    （DDL/トリガーのみ — その後 `npm run migrate` が `articles_fts` を小さなバッチで埋めます。
    大きなコーパスへの単一 `INSERT…SELECT` は D1 の CPU 時間制限に当たります）。
    `articles.year` のない既存 DB は [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql) を実行
-   （DDL/インデックスのみ — その後 `npm run migrate` が `year` を小さなバッチで埋めます。
-   大きなコーパスへの単一 `UPDATE` は D1 の CPU 時間制限に当たります）。
+   （DDL/インデックスのみ — アーカイブは `published_at` フォールバック、upsert が `year` を書き込みます。
+   段階バックフィル: `npm run backfill:year` — 大きなコーパスへの単一 `UPDATE`
+   は D1 の CPU / overload 制限に当たります）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
@@ -100,6 +101,8 @@ npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articl
 npm run migrate
 npm run migrate:skip
 npm run migrate:env
+npm run backfill:year
+npm run backfill:year:env
 ```
 
 ### メディアアップロード（Cloudflare R2 または Supabase Storage S3）

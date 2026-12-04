@@ -76,8 +76,9 @@ D1 **HTTP 쿼리 API**를 통해 현재 Astro/Vercel SSR 런타임에서 동작�
    (DDL/트리거만 — 이후 `npm run migrate`가 `articles_fts`를 작은 배치로 채웁니다.
    큰 코퍼스에 대한 단일 `INSERT…SELECT`는 D1 CPU 시간 제한에 걸립니다).
    `articles.year`가 없는 기존 DB는 [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql) 실행
-   (DDL/인덱스만 — 이후 `npm run migrate`가 `year`를 작은 배치로 채웁니다.
-   큰 코퍼스에 대한 단일 `UPDATE`는 D1 CPU 시간 제한에 걸립니다).
+   (DDL/인덱스만 — 아카이브는 `published_at` 폴백, upsert가 `year`를 기록합니다.
+   단계적 백필: `npm run backfill:year` — 큰 코퍼스에 대한 단일 `UPDATE`는
+   D1 CPU / overload 제한에 걸립니다).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
@@ -100,6 +101,8 @@ npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articl
 npm run migrate
 npm run migrate:skip
 npm run migrate:env
+npm run backfill:year
+npm run backfill:year:env
 ```
 
 ### 미디어 업로드 (Cloudflare R2 또는 Supabase Storage S3)

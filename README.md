@@ -76,8 +76,9 @@ Works from the current Astro/Vercel SSR runtime via the D1 **HTTP query API** (s
    (DDL/triggers only — then `npm run migrate` backfills `articles_fts` in small batches; a single
    `INSERT…SELECT` over a large corpus hits D1 CPU time limits).
    Existing DBs without `articles.year`: run [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
-   (DDL/indexes only — then `npm run migrate` backfills `year` in small batches; a single
-   `UPDATE` over a large corpus hits D1 CPU time limits).
+   (DDL/indexes only — archive works via `published_at` fallback; upserts set `year`.
+   Paced backfill: `npm run backfill:year` — a single `UPDATE` over a large corpus
+   hits D1 CPU / overload limits).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
@@ -100,6 +101,8 @@ Note: the public D1 REST API is rate-limited and meant for app/admin use. For ve
 npm run migrate
 npm run migrate:skip
 npm run migrate:env
+npm run backfill:year      # paced articles.year backfill (D1/Turso/Postgres)
+npm run backfill:year:env
 ```
 
 ### Media upload (Cloudflare R2 or Supabase Storage S3)

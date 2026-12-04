@@ -39,6 +39,8 @@
     "migrate": "tsx scripts/migrate.ts",
     "migrate:skip": "tsx scripts/migrate.ts --skip-existing",
     "migrate:env": "tsx scripts/migrate.ts --env-file",
+    "backfill:year": "tsx scripts/backfill-articles-year.ts",
+    "backfill:year:env": "tsx scripts/backfill-articles-year.ts --env-file",
     "media:dry-run": "tsx scripts/upload-media.ts --dry-run",
     "media:upload": "tsx scripts/upload-media.ts",
     "media:public": "tsx scripts/upload-media.ts --dir public/_assets --env-file .env.local",

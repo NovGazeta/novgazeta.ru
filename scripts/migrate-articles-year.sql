@@ -5,10 +5,12 @@
 -- Existing D1 example:
 --   npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-articles-year.sql
 --
--- NOTE: Do NOT bulk UPDATE the whole corpus here — D1 hits CPU time limits on
--- large tables. After applying this file, run:
+-- NOTE: Do NOT bulk UPDATE the whole corpus here — D1 hits CPU / "overloaded"
+-- limits on large tables. After applying this file, run:
 --   PUBLIC_DATA_SOURCE=d1 npm run migrate
--- (or migrate:skip). The migrate script backfills `year` in small batches.
+-- Archive works without a full backfill (published_at fallback). Upserts set
+-- `year`. Paced backfill (recommended for D1):
+--   PUBLIC_DATA_SOURCE=d1 npm run backfill:year
 -- =============================================================================
 
 ALTER TABLE articles ADD COLUMN year INTEGER NOT NULL DEFAULT 0;
