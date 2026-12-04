@@ -76,7 +76,8 @@ D1 **HTTP クエリ API** 経由で、現在の Astro/Vercel SSR ランタイム
    （DDL/トリガーのみ — その後 `npm run migrate` が `articles_fts` を小さなバッチで埋めます。
    大きなコーパスへの単一 `INSERT…SELECT` は D1 の CPU 時間制限に当たります）。
    `articles.year` のない既存 DB は [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql) を実行
-   （または `npm run migrate` に列の追加とバックフィルを任せます）。
+   （DDL/インデックスのみ — その後 `npm run migrate` が `year` を小さなバッチで埋めます。
+   大きなコーパスへの単一 `UPDATE` は D1 の CPU 時間制限に当たります）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

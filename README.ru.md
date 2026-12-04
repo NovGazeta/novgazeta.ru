@@ -76,7 +76,8 @@ npm run dev:stop
    (только DDL/триггеры — затем `npm run migrate` заполняет `articles_fts` небольшими пачками;
    один `INSERT…SELECT` по большому корпусу упирается в CPU time limit D1).
    Для существующих БД без `articles.year`: выполните [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
-   (или дайте `npm run migrate` добавить и заполнить колонку).
+   (только DDL/индексы — затем `npm run migrate` заполняет `year` небольшими пачками;
+   один `UPDATE` по большому корпусу упирается в CPU time limit D1).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

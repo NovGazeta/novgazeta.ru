@@ -660,7 +660,29 @@ async function ensureSqliteDictionaryLanguage(db: {
   }
 }
 
-/** Add/backfill `articles.year` on older SQLite/D1 databases. */
+/** D1 CPU limit: never UPDATE all rows with year=0 in one statement. */
+const YEAR_BACKFILL_PAGE_SIZE = 100;
+
+async function backfillArticlesYearPage(
+  db: SqliteDb,
+  rows: Array<{ id: string; year: number }>
+): Promise<void> {
+  if (rows.length === 0) return;
+  const stmts: SqliteStmt[] = rows.map((row) => ({
+    sql: 'UPDATE articles SET year = ? WHERE id = ?',
+    args: [row.year, row.id],
+  }));
+  try {
+    await executeSqliteBatch(db, stmts);
+  } catch (error) {
+    if (!isD1CpuLimitError(error) || rows.length === 1) throw error;
+    const mid = Math.ceil(rows.length / 2);
+    await backfillArticlesYearPage(db, rows.slice(0, mid));
+    await backfillArticlesYearPage(db, rows.slice(mid));
+  }
+}
+
+/** Add/backfill `articles.year` on older SQLite/D1 databases (chunked for D1). */
 async function ensureArticlesYearColumn(db: SqliteDb, label: string): Promise<void> {
   try {
     await db.execute('ALTER TABLE articles ADD COLUMN year INTEGER NOT NULL DEFAULT 0');
@@ -670,22 +692,77 @@ async function ensureArticlesYearColumn(db: SqliteDb, label: string): Promise<vo
   }
 
   try {
-    await db.execute(`
-      UPDATE articles
-      SET year = CAST(strftime('%Y', published_at) AS INTEGER)
-      WHERE year IS NULL OR year = 0
-    `);
-  } catch (error) {
-    console.warn(`[${label}] articles.year backfill skipped: ${errorMessage(error)}`);
-  }
-
-  try {
     await db.execute('CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC)');
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC)'
     );
   } catch (error) {
     console.warn(`[${label}] articles.year indexes skipped: ${errorMessage(error)}`);
+  }
+
+  try {
+    const pendingRes = await db.execute(`
+      SELECT COUNT(*) AS total
+      FROM articles
+      WHERE year IS NULL OR year = 0
+    `);
+    const pendingTotal = Number(pendingRes.rows[0]?.total ?? 0);
+    if (pendingTotal === 0) {
+      console.log(`[${label}] articles.year already backfilled — skip`);
+      return;
+    }
+
+    console.log(
+      `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${YEAR_BACKFILL_PAGE_SIZE})`
+    );
+
+    // Keyset scan so corrupt published_at (year stays 0) cannot loop forever.
+    let done = 0;
+    let afterId = '';
+    for (;;) {
+      const page =
+        afterId === ''
+          ? await db.execute({
+              sql: `
+                SELECT id, published_at
+                FROM articles
+                WHERE year IS NULL OR year = 0
+                ORDER BY id
+                LIMIT ?
+              `,
+              args: [YEAR_BACKFILL_PAGE_SIZE],
+            })
+          : await db.execute({
+              sql: `
+                SELECT id, published_at
+                FROM articles
+                WHERE (year IS NULL OR year = 0) AND id > ?
+                ORDER BY id
+                LIMIT ?
+              `,
+              args: [afterId, YEAR_BACKFILL_PAGE_SIZE],
+            });
+      if (!page.rows.length) break;
+
+      const rows = page.rows.map((row) => ({
+        id: String(row.id),
+        // Unparseable dates stay 0 (excluded from archive via year > 0).
+        year: publicationYearFromIso(String(row.published_at ?? '')),
+      }));
+      await backfillArticlesYearPage(db, rows);
+      afterId = rows[rows.length - 1].id;
+      done += rows.length;
+
+      if (shouldLogProgress(done, pendingTotal, 500) || done >= pendingTotal) {
+        console.log(
+          `${formatProgressPrefix(Math.min(done, pendingTotal), pendingTotal)} [${label}] year backfill`
+        );
+      }
+    }
+
+    console.log(`[${label}] articles.year backfill done (${done} rows)`);
+  } catch (error) {
+    console.warn(`[${label}] articles.year backfill skipped: ${errorMessage(error)}`);
   }
 }
 

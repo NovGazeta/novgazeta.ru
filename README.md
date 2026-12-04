@@ -76,7 +76,8 @@ Works from the current Astro/Vercel SSR runtime via the D1 **HTTP query API** (s
    (DDL/triggers only — then `npm run migrate` backfills `articles_fts` in small batches; a single
    `INSERT…SELECT` over a large corpus hits D1 CPU time limits).
    Existing DBs without `articles.year`: run [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
-   (or let `npm run migrate` add/backfill the column).
+   (DDL/indexes only — then `npm run migrate` backfills `year` in small batches; a single
+   `UPDATE` over a large corpus hits D1 CPU time limits).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

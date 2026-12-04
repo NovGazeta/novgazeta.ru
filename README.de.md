@@ -76,7 +76,8 @@ Funktioniert aus der aktuellen Astro/Vercel-SSR-Laufzeit über die D1-**HTTP que
    (nur DDL/Trigger — danach füllt `npm run migrate` `articles_fts` in kleinen Batches;
    ein einzelnes `INSERT…SELECT` über ein großes Korpus trifft D1-CPU-Zeitlimits).
    Bestehende DBs ohne `articles.year`: [`scripts/migrate-articles-year.sql`](scripts/migrate-articles-year.sql)
-   (oder `npm run migrate` fügt die Spalte hinzu und füllt sie).
+   (nur DDL/Indizes — danach füllt `npm run migrate` `year` in kleinen Batches;
+   ein einzelnes `UPDATE` über ein großes Korpus trifft D1-CPU-Zeitlimits).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
