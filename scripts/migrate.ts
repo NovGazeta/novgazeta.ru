@@ -165,6 +165,8 @@ interface MigrationStats {
   inserted: number;
   updated: number;
   skipped: number;
+  /** Per-article SQL failures that were logged and skipped. */
+  errors: number;
 }
 
 interface MigrationOptions {
@@ -193,7 +195,13 @@ function formatDurationMs(durationMs: number): string {
 }
 
 function formatStatsSummary(stats: MigrationStats): string {
-  return `новых: ${stats.inserted}, обновлено: ${stats.updated}, пропущено: ${stats.skipped}`;
+  const errors =
+    stats.errors > 0 ? `, ошибок: ${stats.errors}` : '';
+  return `новых: ${stats.inserted}, обновлено: ${stats.updated}, пропущено: ${stats.skipped}${errors}`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function deterministicUuid(input: string): string {
@@ -241,15 +249,22 @@ function parseAuthorsField(rawAuthors: unknown, language: string): ParsedAuthor[
 
 function parseTagsField(rawTags: unknown, language: string): ParsedEntity[] {
   const names = splitDelimitedField(rawTags);
-  return names.map((name, idx) => {
+  const bySlug = new Map<string, ParsedEntity>();
+  names.forEach((name, idx) => {
     const slug = toSlug(name) || `tag-${idx + 1}`;
-    return {
+    if (bySlug.has(slug)) return;
+    bySlug.set(slug, {
       id: deterministicUuid(`tag:${language}:${slug}`),
       language,
       slug,
       name,
-    };
+    });
   });
+  return [...bySlug.values()];
+}
+
+function uniqueIds(ids: string[]): string[] {
+  return [...new Set(ids.filter(Boolean))];
 }
 
 function entityKey(language: string, slug: string): string {
@@ -519,6 +534,10 @@ async function migrateToSqliteBackend(
     `[${label}] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
   );
 
+  const rubricIdByKey = new Map<string, string>();
+  const authorIdByKey = new Map<string, string>();
+  const tagIdByKey = new Map<string, string>();
+
   for (const rubric of uniqueRubrics.values()) {
     const existing = await db.execute({
       sql: 'SELECT id FROM rubrics WHERE language = ? AND slug = ? LIMIT 1',
@@ -537,6 +556,7 @@ async function migrateToSqliteBackend(
       `,
       args: [rubricId, rubric.language, rubric.slug, rubric.name],
     });
+    rubricIdByKey.set(entityKey(rubric.language, rubric.slug), rubricId);
   }
 
   for (const author of uniqueAuthors.values()) {
@@ -568,6 +588,7 @@ async function migrateToSqliteBackend(
         author.avatar,
       ],
     });
+    authorIdByKey.set(entityKey(author.language, author.slug), authorId);
   }
 
   for (const tag of uniqueTags.values()) {
@@ -588,6 +609,7 @@ async function migrateToSqliteBackend(
       `,
       args: [tagId, tag.language, tag.slug, tag.name],
     });
+    tagIdByKey.set(entityKey(tag.language, tag.slug), tagId);
   }
   console.log(
     `[${label}] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
@@ -595,7 +617,7 @@ async function migrateToSqliteBackend(
 
   const articlesStart = performance.now();
   const totalArticles = articles.length;
-  const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0 };
+  const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0, errors: 0 };
   console.log(
     `[${label}] Миграция статей: всего ${totalArticles}${options.skipExisting ? ' (режим --skip-existing включён)' : ''}`
   );
@@ -604,98 +626,129 @@ async function migrateToSqliteBackend(
     const article = articles[i];
     const current = i + 1;
 
-    const existingArticle = await db.execute({
-      sql: 'SELECT id FROM articles WHERE language = ? AND slug = ? LIMIT 1',
-      args: [article.language, article.slug],
-    });
-    const isExisting = existingArticle.rows.length > 0;
+    try {
+      const existingArticle = await db.execute({
+        sql: 'SELECT id FROM articles WHERE language = ? AND slug = ? LIMIT 1',
+        args: [article.language, article.slug],
+      });
+      const isExisting = existingArticle.rows.length > 0;
 
-    if (isExisting && options.skipExisting) {
-      stats.skipped += 1;
+      if (isExisting && options.skipExisting) {
+        stats.skipped += 1;
+        if (shouldLogProgress(current, totalArticles)) {
+          console.log(
+            `${formatProgressPrefix(current, totalArticles)} [${label}] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+          );
+        }
+        continue;
+      }
+
+      const articleId = isExisting ? String(existingArticle.rows[0].id) : article.id;
+      const rubricId =
+        rubricIdByKey.get(entityKey(article.rubric.language, article.rubric.slug)) ??
+        article.rubric.id;
+      const authorIds = uniqueIds(
+        article.authors.map(
+          (author) =>
+            authorIdByKey.get(entityKey(author.language, author.slug)) ?? author.id
+        )
+      );
+      const tagIds = uniqueIds(
+        article.tags.map(
+          (tag) => tagIdByKey.get(entityKey(tag.language, tag.slug)) ?? tag.id
+        )
+      );
+
+      await db.execute({
+        sql: `
+          INSERT INTO articles (
+            id, language, slug, source, title, subtitle, content_html, plain_text,
+            published_at, updated_at, rubric_id, genre,
+            cover_image, cover_caption, featured
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(language, slug) DO UPDATE SET
+            source = excluded.source,
+            title = excluded.title,
+            subtitle = excluded.subtitle,
+            content_html = excluded.content_html,
+            plain_text = excluded.plain_text,
+            published_at = excluded.published_at,
+            updated_at = excluded.updated_at,
+            rubric_id = excluded.rubric_id,
+            genre = excluded.genre,
+            cover_image = excluded.cover_image,
+            cover_caption = excluded.cover_caption,
+            featured = excluded.featured
+        `,
+        args: [
+          articleId,
+          article.language,
+          article.slug,
+          article.source,
+          article.title,
+          article.subtitle,
+          article.contentHtml,
+          article.plainText,
+          article.publishedAt,
+          article.updatedAt,
+          rubricId,
+          article.genre,
+          article.coverImage,
+          article.coverCaption,
+          article.featured ? 1 : 0,
+        ],
+      });
+
+      await db.execute({
+        sql: 'DELETE FROM article_authors WHERE article_id = ?',
+        args: [articleId],
+      });
+
+      for (let pos = 0; pos < authorIds.length; pos++) {
+        await db.execute({
+          sql: `
+            INSERT INTO article_authors (article_id, author_id, position)
+            VALUES (?, ?, ?)
+            ON CONFLICT(article_id, author_id) DO NOTHING
+          `,
+          args: [articleId, authorIds[pos], pos],
+        });
+      }
+
+      await db.execute({
+        sql: 'DELETE FROM article_tags WHERE article_id = ?',
+        args: [articleId],
+      });
+
+      for (const tagId of tagIds) {
+        await db.execute({
+          sql: `
+            INSERT INTO article_tags (article_id, tag_id)
+            VALUES (?, ?)
+            ON CONFLICT(article_id, tag_id) DO NOTHING
+          `,
+          args: [articleId, tagId],
+        });
+      }
+
+      if (isExisting) {
+        stats.updated += 1;
+      } else {
+        stats.inserted += 1;
+      }
+
       if (shouldLogProgress(current, totalArticles)) {
+        const actionLabel = isExisting ? 'обновлена' : 'создана';
         console.log(
-          `${formatProgressPrefix(current, totalArticles)} [${label}] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+          `${formatProgressPrefix(current, totalArticles)} [${label}] Статья ${actionLabel} (${isExisting ? 'slug найден' : 'новый slug'}): ${article.slug}`
         );
       }
-      continue;
-    }
-
-    const articleId = isExisting ? String(existingArticle.rows[0].id) : article.id;
-    if (isExisting) {
-      stats.updated += 1;
-    } else {
-      stats.inserted += 1;
-    }
-
-    await db.execute({
-      sql: `
-        INSERT INTO articles (
-          id, language, slug, source, title, subtitle, content_html, plain_text,
-          published_at, updated_at, rubric_id, genre,
-          cover_image, cover_caption, featured
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(language, slug) DO UPDATE SET
-          source = excluded.source,
-          title = excluded.title,
-          subtitle = excluded.subtitle,
-          content_html = excluded.content_html,
-          plain_text = excluded.plain_text,
-          published_at = excluded.published_at,
-          updated_at = excluded.updated_at,
-          rubric_id = excluded.rubric_id,
-          genre = excluded.genre,
-          cover_image = excluded.cover_image,
-          cover_caption = excluded.cover_caption,
-          featured = excluded.featured
-      `,
-      args: [
-        articleId,
-        article.language,
-        article.slug,
-        article.source,
-        article.title,
-        article.subtitle,
-        article.contentHtml,
-        article.plainText,
-        article.publishedAt,
-        article.updatedAt,
-        article.rubric.id,
-        article.genre,
-        article.coverImage,
-        article.coverCaption,
-        article.featured ? 1 : 0,
-      ],
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM article_authors WHERE article_id = ?',
-      args: [articleId],
-    });
-
-    for (let pos = 0; pos < article.authors.length; pos++) {
-      await db.execute({
-        sql: 'INSERT INTO article_authors (article_id, author_id, position) VALUES (?, ?, ?)',
-        args: [articleId, article.authors[pos].id, pos],
-      });
-    }
-
-    await db.execute({
-      sql: 'DELETE FROM article_tags WHERE article_id = ?',
-      args: [articleId],
-    });
-
-    for (const tag of article.tags) {
-      await db.execute({
-        sql: 'INSERT INTO article_tags (article_id, tag_id) VALUES (?, ?)',
-        args: [articleId, tag.id],
-      });
-    }
-
-    if (shouldLogProgress(current, totalArticles)) {
-      const actionLabel = isExisting ? 'обновлена' : 'создана';
-      console.log(
-        `${formatProgressPrefix(current, totalArticles)} [${label}] Статья ${actionLabel} (${isExisting ? 'slug найден' : 'новый slug'}): ${article.slug}`
+    } catch (error) {
+      stats.errors += 1;
+      const detail = errorMessage(error);
+      console.warn(
+        `${formatProgressPrefix(current, totalArticles)} [${label}] Ошибка статьи ${article.language}/${article.slug}: ${detail} — продолжаем`
       );
     }
   }
@@ -853,6 +906,7 @@ async function migrateToSupabase(
     skipped: options.skipExisting
       ? articles.filter((a) => existingIdByKey.has(articleKey(a.language, a.slug))).length
       : 0,
+    errors: 0,
   };
 
   console.log(
@@ -1046,6 +1100,10 @@ async function migrateToPostgres(
       `[PostgreSQL] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
     );
 
+    const rubricIdByKey = new Map<string, string>();
+    const authorIdByKey = new Map<string, string>();
+    const tagIdByKey = new Map<string, string>();
+
     for (const rubric of uniqueRubrics.values()) {
       const existing = await client.query<{ id: string }>(
         'SELECT id FROM rubrics WHERE language = $1 AND slug = $2 LIMIT 1',
@@ -1064,6 +1122,7 @@ async function migrateToPostgres(
         `,
         [rubricId, rubric.language, rubric.slug, rubric.name]
       );
+      rubricIdByKey.set(entityKey(rubric.language, rubric.slug), rubricId);
     }
 
     for (const author of uniqueAuthors.values()) {
@@ -1095,6 +1154,7 @@ async function migrateToPostgres(
           author.avatar,
         ]
       );
+      authorIdByKey.set(entityKey(author.language, author.slug), authorId);
     }
 
     for (const tag of uniqueTags.values()) {
@@ -1115,6 +1175,7 @@ async function migrateToPostgres(
         `,
         [tagId, tag.language, tag.slug, tag.name]
       );
+      tagIdByKey.set(entityKey(tag.language, tag.slug), tagId);
     }
     console.log(
       `[PostgreSQL] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
@@ -1122,7 +1183,7 @@ async function migrateToPostgres(
 
     const articlesStart = performance.now();
     const totalArticles = articles.length;
-    const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0 };
+    const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0, errors: 0 };
     console.log(
       `[PostgreSQL] Миграция статей: всего ${totalArticles}${options.skipExisting ? ' (режим --skip-existing включён)' : ''}`
     );
@@ -1131,90 +1192,129 @@ async function migrateToPostgres(
       const article = articles[i];
       const current = i + 1;
 
-      const existingArticle = await client.query<{ id: string }>(
-        'SELECT id FROM articles WHERE language = $1 AND slug = $2 LIMIT 1',
-        [article.language, article.slug]
-      );
-      const isExisting = existingArticle.rows.length > 0;
+      await client.query('SAVEPOINT article_row');
+      try {
+        const existingArticle = await client.query<{ id: string }>(
+          'SELECT id FROM articles WHERE language = $1 AND slug = $2 LIMIT 1',
+          [article.language, article.slug]
+        );
+        const isExisting = existingArticle.rows.length > 0;
 
-      if (isExisting && options.skipExisting) {
-        stats.skipped += 1;
-        if (shouldLogProgress(current, totalArticles)) {
-          console.log(
-            `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+        if (isExisting && options.skipExisting) {
+          await client.query('RELEASE SAVEPOINT article_row');
+          stats.skipped += 1;
+          if (shouldLogProgress(current, totalArticles)) {
+            console.log(
+              `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+            );
+          }
+          continue;
+        }
+
+        const articleId = isExisting ? existingArticle.rows[0].id : article.id;
+        const rubricId =
+          rubricIdByKey.get(entityKey(article.rubric.language, article.rubric.slug)) ??
+          article.rubric.id;
+        const authorIds = uniqueIds(
+          article.authors.map(
+            (author) =>
+              authorIdByKey.get(entityKey(author.language, author.slug)) ?? author.id
+          )
+        );
+        const tagIds = uniqueIds(
+          article.tags.map(
+            (tag) => tagIdByKey.get(entityKey(tag.language, tag.slug)) ?? tag.id
+          )
+        );
+
+        await client.query(
+          `
+            INSERT INTO articles (
+              id, language, slug, source, title, subtitle, content_html, plain_text,
+              published_at, updated_at, rubric_id, genre,
+              cover_image, cover_caption, featured
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            ON CONFLICT (language, slug) DO UPDATE SET
+              source = EXCLUDED.source,
+              title = EXCLUDED.title,
+              subtitle = EXCLUDED.subtitle,
+              content_html = EXCLUDED.content_html,
+              plain_text = EXCLUDED.plain_text,
+              published_at = EXCLUDED.published_at,
+              updated_at = EXCLUDED.updated_at,
+              rubric_id = EXCLUDED.rubric_id,
+              genre = EXCLUDED.genre,
+              cover_image = EXCLUDED.cover_image,
+              cover_caption = EXCLUDED.cover_caption,
+              featured = EXCLUDED.featured
+          `,
+          [
+            articleId,
+            article.language,
+            article.slug,
+            article.source,
+            article.title,
+            article.subtitle,
+            article.contentHtml,
+            article.plainText,
+            article.publishedAt,
+            article.updatedAt,
+            rubricId,
+            article.genre,
+            article.coverImage,
+            article.coverCaption,
+            article.featured,
+          ]
+        );
+
+        await client.query('DELETE FROM article_authors WHERE article_id = $1', [articleId]);
+        for (let pos = 0; pos < authorIds.length; pos++) {
+          await client.query(
+            `
+              INSERT INTO article_authors (article_id, author_id, position)
+              VALUES ($1, $2, $3)
+              ON CONFLICT (article_id, author_id) DO NOTHING
+            `,
+            [articleId, authorIds[pos], pos]
           );
         }
-        continue;
-      }
 
-      const articleId = isExisting ? existingArticle.rows[0].id : article.id;
-      if (isExisting) {
-        stats.updated += 1;
-      } else {
-        stats.inserted += 1;
-      }
+        await client.query('DELETE FROM article_tags WHERE article_id = $1', [articleId]);
+        for (const tagId of tagIds) {
+          await client.query(
+            `
+              INSERT INTO article_tags (article_id, tag_id)
+              VALUES ($1, $2)
+              ON CONFLICT (article_id, tag_id) DO NOTHING
+            `,
+            [articleId, tagId]
+          );
+        }
 
-      await client.query(
-        `
-          INSERT INTO articles (
-            id, language, slug, source, title, subtitle, content_html, plain_text,
-            published_at, updated_at, rubric_id, genre,
-            cover_image, cover_caption, featured
-          )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-          ON CONFLICT (language, slug) DO UPDATE SET
-            source = EXCLUDED.source,
-            title = EXCLUDED.title,
-            subtitle = EXCLUDED.subtitle,
-            content_html = EXCLUDED.content_html,
-            plain_text = EXCLUDED.plain_text,
-            published_at = EXCLUDED.published_at,
-            updated_at = EXCLUDED.updated_at,
-            rubric_id = EXCLUDED.rubric_id,
-            genre = EXCLUDED.genre,
-            cover_image = EXCLUDED.cover_image,
-            cover_caption = EXCLUDED.cover_caption,
-            featured = EXCLUDED.featured
-        `,
-        [
-          articleId,
-          article.language,
-          article.slug,
-          article.source,
-          article.title,
-          article.subtitle,
-          article.contentHtml,
-          article.plainText,
-          article.publishedAt,
-          article.updatedAt,
-          article.rubric.id,
-          article.genre,
-          article.coverImage,
-          article.coverCaption,
-          article.featured,
-        ]
-      );
+        await client.query('RELEASE SAVEPOINT article_row');
 
-      await client.query('DELETE FROM article_authors WHERE article_id = $1', [articleId]);
-      for (let pos = 0; pos < article.authors.length; pos++) {
-        await client.query(
-          'INSERT INTO article_authors (article_id, author_id, position) VALUES ($1, $2, $3)',
-          [articleId, article.authors[pos].id, pos]
-        );
-      }
+        if (isExisting) {
+          stats.updated += 1;
+        } else {
+          stats.inserted += 1;
+        }
 
-      await client.query('DELETE FROM article_tags WHERE article_id = $1', [articleId]);
-      for (const tag of article.tags) {
-        await client.query('INSERT INTO article_tags (article_id, tag_id) VALUES ($1, $2)', [
-          articleId,
-          tag.id,
-        ]);
-      }
-
-      if (shouldLogProgress(current, totalArticles)) {
-        const statusText = isExisting ? 'обновлена (slug найден)' : 'создана (новый slug)';
-        console.log(
-          `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Статья ${statusText}: ${article.slug}`
+        if (shouldLogProgress(current, totalArticles)) {
+          const statusText = isExisting ? 'обновлена (slug найден)' : 'создана (новый slug)';
+          console.log(
+            `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Статья ${statusText}: ${article.slug}`
+          );
+        }
+      } catch (error) {
+        try {
+          await client.query('ROLLBACK TO SAVEPOINT article_row');
+        } catch {
+          // Transaction may already be unusable; outer catch will ROLLBACK.
+        }
+        stats.errors += 1;
+        console.warn(
+          `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Ошибка статьи ${article.language}/${article.slug}: ${errorMessage(error)} — продолжаем`
         );
       }
     }
@@ -1269,6 +1369,13 @@ async function main() {
   console.log(
     `Миграция (${target}) завершена за ${formatDurationMs(performance.now() - targetStart)} [${formatStatsSummary(stats)}]. Общее время: ${formatDurationMs(performance.now() - totalStart)}`
   );
+
+  if (stats.errors > 0) {
+    console.warn(
+      `Миграция завершена с ошибками по ${stats.errors} статей(е) — см. предупреждения выше.`
+    );
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {
