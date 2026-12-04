@@ -14,6 +14,7 @@ type D1QueryApiResponse = {
   errors?: Array<{ code?: number; message?: string }>;
   result?: Array<{
     success?: boolean;
+    error?: string;
     results?: Array<Record<string, unknown>>;
     meta?: Record<string, unknown>;
   }>;
@@ -61,20 +62,10 @@ export function createD1Client(options?: Partial<D1ClientOptions>): SqliteDb {
 
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${accountId}/d1/database/${databaseId}/query`;
 
-  async function execute(stmt: SqliteStatement): Promise<SqliteResult> {
-    const sql = typeof stmt === 'string' ? stmt : stmt.sql;
-    const params = typeof stmt === 'string' ? [] : normalizeArgs(stmt.args);
-
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ sql, params }),
-    });
-
-    const payload = (await response.json()) as D1QueryApiResponse;
+  function throwIfFailed(
+    response: Response,
+    payload: D1QueryApiResponse
+  ): asserts payload is D1QueryApiResponse {
     if (!response.ok || payload.success === false) {
       const detail =
         payload.errors
@@ -90,10 +81,66 @@ export function createD1Client(options?: Partial<D1ClientOptions>): SqliteDb {
     }
 
     const batches = payload.result || [];
+    for (const batch of batches) {
+      if (batch && batch.success === false) {
+        const detail = batch.error?.trim() || 'statement failed';
+        throw new Error(`D1 query failed: ${detail}`);
+      }
+    }
+  }
+
+  function toQueryItem(stmt: SqliteStatement): { sql: string; params: Array<string | number | null> } {
+    if (typeof stmt === 'string') return { sql: stmt, params: [] };
+    return { sql: stmt.sql, params: normalizeArgs(stmt.args) };
+  }
+
+  async function execute(stmt: SqliteStatement): Promise<SqliteResult> {
+    const body = toQueryItem(stmt);
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+    const payload = (await response.json()) as D1QueryApiResponse;
+    throwIfFailed(response, payload);
+
+    const batches = payload.result || [];
     const last = batches[batches.length - 1];
     const rows = (last?.results || []) as Array<Record<string, unknown>>;
     return { rows };
   }
 
-  return { execute };
+  /**
+   * Multi-statement write via D1 REST `{ batch: [...] }`.
+   * Workers `DB.batch()` is documented as one SQLite transaction; REST uses the same shape.
+   * Do not send BEGIN/COMMIT — D1 rejects transaction-control SQL on the API.
+   */
+  async function batch(stmts: SqliteStatement[]): Promise<SqliteResult[]> {
+    if (stmts.length === 0) return [];
+    if (stmts.length === 1) {
+      return [await execute(stmts[0])];
+    }
+
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ batch: stmts.map(toQueryItem) }),
+    });
+
+    const payload = (await response.json()) as D1QueryApiResponse;
+    throwIfFailed(response, payload);
+
+    return (payload.result || []).map((item) => ({
+      rows: (item?.results || []) as Array<Record<string, unknown>>,
+    }));
+  }
+
+  return { execute, batch };
 }

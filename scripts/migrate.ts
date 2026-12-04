@@ -10,7 +10,7 @@ import { createClient as createLibsqlClient } from '@libsql/client';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { createD1Client } from '../src/lib/db/d1Client';
-import type { SqliteDb } from '../src/lib/db/sqliteTypes';
+import type { SqliteDb, SqliteRow } from '../src/lib/db/sqliteTypes';
 import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
 import { splitSqliteStatements } from './splitSqliteStatements';
 import {
@@ -165,6 +165,8 @@ interface MigrationStats {
   inserted: number;
   updated: number;
   skipped: number;
+  /** Per-article SQL failures that were logged and skipped. */
+  errors: number;
 }
 
 interface MigrationOptions {
@@ -193,7 +195,161 @@ function formatDurationMs(durationMs: number): string {
 }
 
 function formatStatsSummary(stats: MigrationStats): string {
-  return `новых: ${stats.inserted}, обновлено: ${stats.updated}, пропущено: ${stats.skipped}`;
+  const errors =
+    stats.errors > 0 ? `, ошибок: ${stats.errors}` : '';
+  return `новых: ${stats.inserted}, обновлено: ${stats.updated}, пропущено: ${stats.skipped}${errors}`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isSqliteConstraintError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes('unique constraint') ||
+    message.includes('sqlite_constraint') ||
+    message.includes('constraint failed') ||
+    message.includes('foreign key constraint') ||
+    message.includes('duplicate key')
+  );
+}
+
+type SqliteStmt = { sql: string; args?: Array<string | number | null> };
+
+/** Run statements as one batch when possible (D1/libsql). D1 rejects BEGIN/COMMIT SQL. */
+async function executeSqliteBatch(db: SqliteDb, stmts: SqliteStmt[]): Promise<void> {
+  if (stmts.length === 0) return;
+  if (typeof db.batch === 'function') {
+    await db.batch(stmts);
+    return;
+  }
+  for (const stmt of stmts) {
+    await db.execute(stmt);
+  }
+}
+
+function buildAuthorLinkStmts(
+  articleId: string,
+  authorLinks: Array<{ id: string; position: number }>
+): SqliteStmt[] {
+  const stmts: SqliteStmt[] = [
+    { sql: 'DELETE FROM article_authors WHERE article_id = ?', args: [articleId] },
+  ];
+  for (const link of authorLinks) {
+    stmts.push({
+      sql: 'INSERT OR IGNORE INTO article_authors (article_id, author_id, position) VALUES (?, ?, ?)',
+      args: [articleId, link.id, link.position],
+    });
+  }
+  return stmts;
+}
+
+function buildTagLinkStmts(articleId: string, tagIds: string[]): SqliteStmt[] {
+  const stmts: SqliteStmt[] = [
+    { sql: 'DELETE FROM article_tags WHERE article_id = ?', args: [articleId] },
+  ];
+  if (tagIds.length === 0) return stmts;
+
+  // D1: max 100 bound params — keep headroom ((id, tag) pairs).
+  const chunkSize = 40;
+  for (let i = 0; i < tagIds.length; i += chunkSize) {
+    const chunk = tagIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '(?, ?)').join(', ');
+    const args = chunk.flatMap((tagId) => [articleId, tagId]);
+    stmts.push({
+      sql: `INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES ${placeholders}`,
+      args,
+    });
+  }
+  return stmts;
+}
+
+/** Article row + author/tag links in one batch (atomic on D1/libsql batch). */
+async function upsertArticleWithLinks(
+  db: SqliteDb,
+  input: {
+    articleId: string;
+    article: ParsedArticle;
+    rubricId: string;
+    authorLinks: Array<{ id: string; position: number }>;
+    tagIds: string[];
+  }
+): Promise<void> {
+  const { articleId, article, rubricId, authorLinks, tagIds } = input;
+  const stmts: SqliteStmt[] = [
+    {
+      sql: `
+        INSERT INTO articles (
+          id, language, slug, source, title, subtitle, content_html, plain_text,
+          published_at, updated_at, rubric_id, genre,
+          cover_image, cover_caption, featured
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(language, slug) DO UPDATE SET
+          source = excluded.source,
+          title = excluded.title,
+          subtitle = excluded.subtitle,
+          content_html = excluded.content_html,
+          plain_text = excluded.plain_text,
+          published_at = excluded.published_at,
+          updated_at = excluded.updated_at,
+          rubric_id = excluded.rubric_id,
+          genre = excluded.genre,
+          cover_image = excluded.cover_image,
+          cover_caption = excluded.cover_caption,
+          featured = excluded.featured
+      `,
+      args: [
+        articleId,
+        article.language,
+        article.slug,
+        article.source,
+        article.title,
+        article.subtitle,
+        article.contentHtml,
+        article.plainText,
+        article.publishedAt,
+        article.updatedAt,
+        rubricId,
+        article.genre,
+        article.coverImage,
+        article.coverCaption,
+        article.featured ? 1 : 0,
+      ],
+    },
+    ...buildAuthorLinkStmts(articleId, authorLinks),
+    ...buildTagLinkStmts(articleId, tagIds),
+  ];
+
+  await executeSqliteBatch(db, stmts);
+}
+
+function wrapLibsqlAsSqliteDb(client: {
+  execute: (stmt: string | { sql: string; args?: unknown[] }) => Promise<{ rows: unknown[] }>;
+  batch: (
+    stmts: Array<string | { sql: string; args?: unknown[] }>,
+    mode?: string
+  ) => Promise<Array<{ rows: unknown[] }>>;
+}): SqliteDb {
+  return {
+    async execute(stmt) {
+      const result =
+        typeof stmt === 'string'
+          ? await client.execute(stmt)
+          : await client.execute({ sql: stmt.sql, args: stmt.args ?? [] });
+      return { rows: result.rows as SqliteRow[] };
+    },
+    async batch(stmts) {
+      const prepared = stmts.map((stmt) =>
+        typeof stmt === 'string' ? stmt : { sql: stmt.sql, args: stmt.args ?? [] }
+      );
+      const results = await client.batch(prepared, 'write');
+      return results.map((result) => ({
+        rows: result.rows as SqliteRow[],
+      }));
+    },
+  };
 }
 
 function deterministicUuid(input: string): string {
@@ -241,15 +397,42 @@ function parseAuthorsField(rawAuthors: unknown, language: string): ParsedAuthor[
 
 function parseTagsField(rawTags: unknown, language: string): ParsedEntity[] {
   const names = splitDelimitedField(rawTags);
-  return names.map((name, idx) => {
+  const bySlug = new Map<string, ParsedEntity>();
+  names.forEach((name, idx) => {
     const slug = toSlug(name) || `tag-${idx + 1}`;
-    return {
+    if (bySlug.has(slug)) return;
+    bySlug.set(slug, {
       id: deterministicUuid(`tag:${language}:${slug}`),
       language,
       slug,
       name,
-    };
+    });
   });
+  return [...bySlug.values()];
+}
+
+function uniqueIds(ids: string[]): string[] {
+  return [...new Set(ids.filter(Boolean))];
+}
+
+/**
+ * Resolve author FKs in original list order. Keep the first occurrence of each
+ * author id and its original index as `position` (do not densify after dedupe).
+ */
+function resolveAuthorLinks(
+  authors: ParsedAuthor[],
+  authorIdByKey: Map<string, string>
+): Array<{ id: string; position: number }> {
+  const seen = new Set<string>();
+  const links: Array<{ id: string; position: number }> = [];
+  for (let position = 0; position < authors.length; position++) {
+    const author = authors[position];
+    const id = authorIdByKey.get(entityKey(author.language, author.slug)) ?? author.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    links.push({ id, position });
+  }
+  return links;
 }
 
 function entityKey(language: string, slug: string): string {
@@ -519,6 +702,10 @@ async function migrateToSqliteBackend(
     `[${label}] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
   );
 
+  const rubricIdByKey = new Map<string, string>();
+  const authorIdByKey = new Map<string, string>();
+  const tagIdByKey = new Map<string, string>();
+
   for (const rubric of uniqueRubrics.values()) {
     const existing = await db.execute({
       sql: 'SELECT id FROM rubrics WHERE language = ? AND slug = ? LIMIT 1',
@@ -537,6 +724,7 @@ async function migrateToSqliteBackend(
       `,
       args: [rubricId, rubric.language, rubric.slug, rubric.name],
     });
+    rubricIdByKey.set(entityKey(rubric.language, rubric.slug), rubricId);
   }
 
   for (const author of uniqueAuthors.values()) {
@@ -568,6 +756,7 @@ async function migrateToSqliteBackend(
         author.avatar,
       ],
     });
+    authorIdByKey.set(entityKey(author.language, author.slug), authorId);
   }
 
   for (const tag of uniqueTags.values()) {
@@ -588,6 +777,7 @@ async function migrateToSqliteBackend(
       `,
       args: [tagId, tag.language, tag.slug, tag.name],
     });
+    tagIdByKey.set(entityKey(tag.language, tag.slug), tagId);
   }
   console.log(
     `[${label}] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
@@ -595,7 +785,7 @@ async function migrateToSqliteBackend(
 
   const articlesStart = performance.now();
   const totalArticles = articles.length;
-  const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0 };
+  const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0, errors: 0 };
   console.log(
     `[${label}] Миграция статей: всего ${totalArticles}${options.skipExisting ? ' (режим --skip-existing включён)' : ''}`
   );
@@ -604,98 +794,62 @@ async function migrateToSqliteBackend(
     const article = articles[i];
     const current = i + 1;
 
-    const existingArticle = await db.execute({
-      sql: 'SELECT id FROM articles WHERE language = ? AND slug = ? LIMIT 1',
-      args: [article.language, article.slug],
-    });
-    const isExisting = existingArticle.rows.length > 0;
+    try {
+      const existingArticle = await db.execute({
+        sql: 'SELECT id FROM articles WHERE language = ? AND slug = ? LIMIT 1',
+        args: [article.language, article.slug],
+      });
+      const isExisting = existingArticle.rows.length > 0;
 
-    if (isExisting && options.skipExisting) {
-      stats.skipped += 1;
+      if (isExisting && options.skipExisting) {
+        stats.skipped += 1;
+        if (shouldLogProgress(current, totalArticles)) {
+          console.log(
+            `${formatProgressPrefix(current, totalArticles)} [${label}] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+          );
+        }
+        continue;
+      }
+
+      // Known PK before the write batch (ON CONFLICT keeps existing id when row already exists).
+      const articleId = isExisting ? String(existingArticle.rows[0].id) : article.id;
+      const rubricId =
+        rubricIdByKey.get(entityKey(article.rubric.language, article.rubric.slug)) ??
+        article.rubric.id;
+      const authorLinks = resolveAuthorLinks(article.authors, authorIdByKey);
+      const tagIds = uniqueIds(
+        article.tags.map(
+          (tag) => tagIdByKey.get(entityKey(tag.language, tag.slug)) ?? tag.id
+        )
+      );
+
+      // One D1/libsql batch: article + authors + tags (no BEGIN/COMMIT — D1 rejects them).
+      await upsertArticleWithLinks(db, {
+        articleId,
+        article,
+        rubricId,
+        authorLinks,
+        tagIds,
+      });
+
+      if (isExisting) {
+        stats.updated += 1;
+      } else {
+        stats.inserted += 1;
+      }
+
       if (shouldLogProgress(current, totalArticles)) {
+        const actionLabel = isExisting ? 'обновлена' : 'создана';
         console.log(
-          `${formatProgressPrefix(current, totalArticles)} [${label}] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+          `${formatProgressPrefix(current, totalArticles)} [${label}] Статья ${actionLabel} (${isExisting ? 'slug найден' : 'новый slug'}): ${article.slug}`
         );
       }
-      continue;
-    }
-
-    const articleId = isExisting ? String(existingArticle.rows[0].id) : article.id;
-    if (isExisting) {
-      stats.updated += 1;
-    } else {
-      stats.inserted += 1;
-    }
-
-    await db.execute({
-      sql: `
-        INSERT INTO articles (
-          id, language, slug, source, title, subtitle, content_html, plain_text,
-          published_at, updated_at, rubric_id, genre,
-          cover_image, cover_caption, featured
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(language, slug) DO UPDATE SET
-          source = excluded.source,
-          title = excluded.title,
-          subtitle = excluded.subtitle,
-          content_html = excluded.content_html,
-          plain_text = excluded.plain_text,
-          published_at = excluded.published_at,
-          updated_at = excluded.updated_at,
-          rubric_id = excluded.rubric_id,
-          genre = excluded.genre,
-          cover_image = excluded.cover_image,
-          cover_caption = excluded.cover_caption,
-          featured = excluded.featured
-      `,
-      args: [
-        articleId,
-        article.language,
-        article.slug,
-        article.source,
-        article.title,
-        article.subtitle,
-        article.contentHtml,
-        article.plainText,
-        article.publishedAt,
-        article.updatedAt,
-        article.rubric.id,
-        article.genre,
-        article.coverImage,
-        article.coverCaption,
-        article.featured ? 1 : 0,
-      ],
-    });
-
-    await db.execute({
-      sql: 'DELETE FROM article_authors WHERE article_id = ?',
-      args: [articleId],
-    });
-
-    for (let pos = 0; pos < article.authors.length; pos++) {
-      await db.execute({
-        sql: 'INSERT INTO article_authors (article_id, author_id, position) VALUES (?, ?, ?)',
-        args: [articleId, article.authors[pos].id, pos],
-      });
-    }
-
-    await db.execute({
-      sql: 'DELETE FROM article_tags WHERE article_id = ?',
-      args: [articleId],
-    });
-
-    for (const tag of article.tags) {
-      await db.execute({
-        sql: 'INSERT INTO article_tags (article_id, tag_id) VALUES (?, ?)',
-        args: [articleId, tag.id],
-      });
-    }
-
-    if (shouldLogProgress(current, totalArticles)) {
-      const actionLabel = isExisting ? 'обновлена' : 'создана';
-      console.log(
-        `${formatProgressPrefix(current, totalArticles)} [${label}] Статья ${actionLabel} (${isExisting ? 'slug найден' : 'новый slug'}): ${article.slug}`
+    } catch (error) {
+      stats.errors += 1;
+      const detail = errorMessage(error);
+      const hint = isSqliteConstraintError(error) ? ' (constraint)' : '';
+      console.warn(
+        `${formatProgressPrefix(current, totalArticles)} [${label}] Ошибка статьи ${article.language}/${article.slug}: ${detail}${hint} — продолжаем`
       );
     }
   }
@@ -718,7 +872,7 @@ async function migrateToTurso(
 ): Promise<MigrationStats> {
   const url = process.env.PRIVATE_TURSO_DATABASE_URL?.trim() || 'file:./local.db';
   const authToken = process.env.PRIVATE_TURSO_AUTH_TOKEN?.trim();
-  const db = createLibsqlClient({ url, authToken }) as unknown as SqliteDb;
+  const db = wrapLibsqlAsSqliteDb(createLibsqlClient({ url, authToken }));
   console.log(`[Turso/SQLite] Клиент: ${url}`);
   return migrateToSqliteBackend(articles, options, db, 'Turso/SQLite');
 }
@@ -853,6 +1007,7 @@ async function migrateToSupabase(
     skipped: options.skipExisting
       ? articles.filter((a) => existingIdByKey.has(articleKey(a.language, a.slug))).length
       : 0,
+    errors: 0,
   };
 
   console.log(
@@ -1046,6 +1201,10 @@ async function migrateToPostgres(
       `[PostgreSQL] Синхронизация справочников: рубрик — ${uniqueRubrics.size}, авторов — ${uniqueAuthors.size}, тегов — ${uniqueTags.size}`
     );
 
+    const rubricIdByKey = new Map<string, string>();
+    const authorIdByKey = new Map<string, string>();
+    const tagIdByKey = new Map<string, string>();
+
     for (const rubric of uniqueRubrics.values()) {
       const existing = await client.query<{ id: string }>(
         'SELECT id FROM rubrics WHERE language = $1 AND slug = $2 LIMIT 1',
@@ -1064,6 +1223,7 @@ async function migrateToPostgres(
         `,
         [rubricId, rubric.language, rubric.slug, rubric.name]
       );
+      rubricIdByKey.set(entityKey(rubric.language, rubric.slug), rubricId);
     }
 
     for (const author of uniqueAuthors.values()) {
@@ -1095,6 +1255,7 @@ async function migrateToPostgres(
           author.avatar,
         ]
       );
+      authorIdByKey.set(entityKey(author.language, author.slug), authorId);
     }
 
     for (const tag of uniqueTags.values()) {
@@ -1115,6 +1276,7 @@ async function migrateToPostgres(
         `,
         [tagId, tag.language, tag.slug, tag.name]
       );
+      tagIdByKey.set(entityKey(tag.language, tag.slug), tagId);
     }
     console.log(
       `[PostgreSQL] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
@@ -1122,7 +1284,7 @@ async function migrateToPostgres(
 
     const articlesStart = performance.now();
     const totalArticles = articles.length;
-    const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0 };
+    const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0, errors: 0 };
     console.log(
       `[PostgreSQL] Миграция статей: всего ${totalArticles}${options.skipExisting ? ' (режим --skip-existing включён)' : ''}`
     );
@@ -1131,90 +1293,124 @@ async function migrateToPostgres(
       const article = articles[i];
       const current = i + 1;
 
-      const existingArticle = await client.query<{ id: string }>(
-        'SELECT id FROM articles WHERE language = $1 AND slug = $2 LIMIT 1',
-        [article.language, article.slug]
-      );
-      const isExisting = existingArticle.rows.length > 0;
+      await client.query('SAVEPOINT article_row');
+      try {
+        const existingArticle = await client.query<{ id: string }>(
+          'SELECT id FROM articles WHERE language = $1 AND slug = $2 LIMIT 1',
+          [article.language, article.slug]
+        );
+        const isExisting = existingArticle.rows.length > 0;
 
-      if (isExisting && options.skipExisting) {
-        stats.skipped += 1;
-        if (shouldLogProgress(current, totalArticles)) {
-          console.log(
-            `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+        if (isExisting && options.skipExisting) {
+          await client.query('RELEASE SAVEPOINT article_row');
+          stats.skipped += 1;
+          if (shouldLogProgress(current, totalArticles)) {
+            console.log(
+              `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Пропущена статья (уже существует): ${article.language}/${article.slug}`
+            );
+          }
+          continue;
+        }
+
+        const articleId = isExisting ? existingArticle.rows[0].id : article.id;
+        const rubricId =
+          rubricIdByKey.get(entityKey(article.rubric.language, article.rubric.slug)) ??
+          article.rubric.id;
+        const authorLinks = resolveAuthorLinks(article.authors, authorIdByKey);
+        const tagIds = uniqueIds(
+          article.tags.map(
+            (tag) => tagIdByKey.get(entityKey(tag.language, tag.slug)) ?? tag.id
+          )
+        );
+
+        await client.query(
+          `
+            INSERT INTO articles (
+              id, language, slug, source, title, subtitle, content_html, plain_text,
+              published_at, updated_at, rubric_id, genre,
+              cover_image, cover_caption, featured
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            ON CONFLICT (language, slug) DO UPDATE SET
+              source = EXCLUDED.source,
+              title = EXCLUDED.title,
+              subtitle = EXCLUDED.subtitle,
+              content_html = EXCLUDED.content_html,
+              plain_text = EXCLUDED.plain_text,
+              published_at = EXCLUDED.published_at,
+              updated_at = EXCLUDED.updated_at,
+              rubric_id = EXCLUDED.rubric_id,
+              genre = EXCLUDED.genre,
+              cover_image = EXCLUDED.cover_image,
+              cover_caption = EXCLUDED.cover_caption,
+              featured = EXCLUDED.featured
+          `,
+          [
+            articleId,
+            article.language,
+            article.slug,
+            article.source,
+            article.title,
+            article.subtitle,
+            article.contentHtml,
+            article.plainText,
+            article.publishedAt,
+            article.updatedAt,
+            rubricId,
+            article.genre,
+            article.coverImage,
+            article.coverCaption,
+            article.featured,
+          ]
+        );
+
+        await client.query('DELETE FROM article_authors WHERE article_id = $1', [articleId]);
+        for (const link of authorLinks) {
+          await client.query(
+            `
+              INSERT INTO article_authors (article_id, author_id, position)
+              VALUES ($1, $2, $3)
+              ON CONFLICT (article_id, author_id) DO NOTHING
+            `,
+            [articleId, link.id, link.position]
           );
         }
-        continue;
-      }
 
-      const articleId = isExisting ? existingArticle.rows[0].id : article.id;
-      if (isExisting) {
-        stats.updated += 1;
-      } else {
-        stats.inserted += 1;
-      }
+        await client.query('DELETE FROM article_tags WHERE article_id = $1', [articleId]);
+        for (const tagId of tagIds) {
+          await client.query(
+            `
+              INSERT INTO article_tags (article_id, tag_id)
+              VALUES ($1, $2)
+              ON CONFLICT (article_id, tag_id) DO NOTHING
+            `,
+            [articleId, tagId]
+          );
+        }
 
-      await client.query(
-        `
-          INSERT INTO articles (
-            id, language, slug, source, title, subtitle, content_html, plain_text,
-            published_at, updated_at, rubric_id, genre,
-            cover_image, cover_caption, featured
-          )
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-          ON CONFLICT (language, slug) DO UPDATE SET
-            source = EXCLUDED.source,
-            title = EXCLUDED.title,
-            subtitle = EXCLUDED.subtitle,
-            content_html = EXCLUDED.content_html,
-            plain_text = EXCLUDED.plain_text,
-            published_at = EXCLUDED.published_at,
-            updated_at = EXCLUDED.updated_at,
-            rubric_id = EXCLUDED.rubric_id,
-            genre = EXCLUDED.genre,
-            cover_image = EXCLUDED.cover_image,
-            cover_caption = EXCLUDED.cover_caption,
-            featured = EXCLUDED.featured
-        `,
-        [
-          articleId,
-          article.language,
-          article.slug,
-          article.source,
-          article.title,
-          article.subtitle,
-          article.contentHtml,
-          article.plainText,
-          article.publishedAt,
-          article.updatedAt,
-          article.rubric.id,
-          article.genre,
-          article.coverImage,
-          article.coverCaption,
-          article.featured,
-        ]
-      );
+        await client.query('RELEASE SAVEPOINT article_row');
 
-      await client.query('DELETE FROM article_authors WHERE article_id = $1', [articleId]);
-      for (let pos = 0; pos < article.authors.length; pos++) {
-        await client.query(
-          'INSERT INTO article_authors (article_id, author_id, position) VALUES ($1, $2, $3)',
-          [articleId, article.authors[pos].id, pos]
-        );
-      }
+        if (isExisting) {
+          stats.updated += 1;
+        } else {
+          stats.inserted += 1;
+        }
 
-      await client.query('DELETE FROM article_tags WHERE article_id = $1', [articleId]);
-      for (const tag of article.tags) {
-        await client.query('INSERT INTO article_tags (article_id, tag_id) VALUES ($1, $2)', [
-          articleId,
-          tag.id,
-        ]);
-      }
-
-      if (shouldLogProgress(current, totalArticles)) {
-        const statusText = isExisting ? 'обновлена (slug найден)' : 'создана (новый slug)';
-        console.log(
-          `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Статья ${statusText}: ${article.slug}`
+        if (shouldLogProgress(current, totalArticles)) {
+          const statusText = isExisting ? 'обновлена (slug найден)' : 'создана (новый slug)';
+          console.log(
+            `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Статья ${statusText}: ${article.slug}`
+          );
+        }
+      } catch (error) {
+        try {
+          await client.query('ROLLBACK TO SAVEPOINT article_row');
+        } catch {
+          // Transaction may already be unusable; outer catch will ROLLBACK.
+        }
+        stats.errors += 1;
+        console.warn(
+          `${formatProgressPrefix(current, totalArticles)} [PostgreSQL] Ошибка статьи ${article.language}/${article.slug}: ${errorMessage(error)} — продолжаем`
         );
       }
     }
@@ -1269,6 +1465,13 @@ async function main() {
   console.log(
     `Миграция (${target}) завершена за ${formatDurationMs(performance.now() - targetStart)} [${formatStatsSummary(stats)}]. Общее время: ${formatDurationMs(performance.now() - totalStart)}`
   );
+
+  if (stats.errors > 0) {
+    console.warn(
+      `Миграция завершена с ошибками по ${stats.errors} статей(е) — см. предупреждения выше.`
+    );
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {

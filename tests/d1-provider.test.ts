@@ -93,6 +93,46 @@ describe('createD1Client', () => {
 
     await assert.rejects(() => db.execute('SELECT 1'), /code 7403/);
   });
+
+  it('posts multi-statement writes as a REST batch body', async () => {
+    const calls: Array<{ body: unknown }> = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      calls.push({ body: JSON.parse(String(init?.body || '{}')) });
+      return new Response(
+        JSON.stringify({
+          success: true,
+          result: [
+            { success: true, results: [] },
+            { success: true, results: [] },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const db = createD1Client({
+      accountId: 'acc',
+      databaseId: 'db',
+      apiToken: 'tok',
+      fetchImpl,
+    });
+
+    assert.equal(typeof db.batch, 'function');
+    await db.batch!([
+      { sql: 'DELETE FROM article_tags WHERE article_id = ?', args: ['a1'] },
+      { sql: 'INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)', args: ['a1', 't1'] },
+    ]);
+
+    assert.deepEqual(calls[0].body, {
+      batch: [
+        { sql: 'DELETE FROM article_tags WHERE article_id = ?', params: ['a1'] },
+        {
+          sql: 'INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES (?, ?)',
+          params: ['a1', 't1'],
+        },
+      ],
+    });
+  });
 });
 
 describe('D1Provider', () => {
