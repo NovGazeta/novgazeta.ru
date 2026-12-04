@@ -16,4 +16,10 @@ export type SqliteStatement =
 
 export type SqliteDb = {
   execute(stmt: SqliteStatement): Promise<SqliteResult>;
+  /**
+   * Run multiple statements together when the backend supports it
+   * (D1 REST `{ batch: [...] }`, libsql `batch(..., 'write')`).
+   * Prefer this over BEGIN/COMMIT — D1 rejects explicit transaction control SQL.
+   */
+  batch?(stmts: SqliteStatement[]): Promise<SqliteResult[]>;
 };

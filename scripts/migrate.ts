@@ -10,7 +10,7 @@ import { createClient as createLibsqlClient } from '@libsql/client';
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { Pool } from 'pg';
 import { createD1Client } from '../src/lib/db/d1Client';
-import type { SqliteDb } from '../src/lib/db/sqliteTypes';
+import type { SqliteDb, SqliteRow } from '../src/lib/db/sqliteTypes';
 import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
 import { splitSqliteStatements } from './splitSqliteStatements';
 import {
@@ -204,6 +204,154 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isSqliteConstraintError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes('unique constraint') ||
+    message.includes('sqlite_constraint') ||
+    message.includes('constraint failed') ||
+    message.includes('foreign key constraint') ||
+    message.includes('duplicate key')
+  );
+}
+
+type SqliteStmt = { sql: string; args?: Array<string | number | null> };
+
+/** Run statements as one batch when possible (D1/libsql). D1 rejects BEGIN/COMMIT SQL. */
+async function executeSqliteBatch(db: SqliteDb, stmts: SqliteStmt[]): Promise<void> {
+  if (stmts.length === 0) return;
+  if (typeof db.batch === 'function') {
+    await db.batch(stmts);
+    return;
+  }
+  for (const stmt of stmts) {
+    await db.execute(stmt);
+  }
+}
+
+function buildAuthorLinkStmts(
+  articleId: string,
+  authorLinks: Array<{ id: string; position: number }>
+): SqliteStmt[] {
+  const stmts: SqliteStmt[] = [
+    { sql: 'DELETE FROM article_authors WHERE article_id = ?', args: [articleId] },
+  ];
+  for (const link of authorLinks) {
+    stmts.push({
+      sql: 'INSERT OR IGNORE INTO article_authors (article_id, author_id, position) VALUES (?, ?, ?)',
+      args: [articleId, link.id, link.position],
+    });
+  }
+  return stmts;
+}
+
+function buildTagLinkStmts(articleId: string, tagIds: string[]): SqliteStmt[] {
+  const stmts: SqliteStmt[] = [
+    { sql: 'DELETE FROM article_tags WHERE article_id = ?', args: [articleId] },
+  ];
+  if (tagIds.length === 0) return stmts;
+
+  // D1: max 100 bound params — keep headroom ((id, tag) pairs).
+  const chunkSize = 40;
+  for (let i = 0; i < tagIds.length; i += chunkSize) {
+    const chunk = tagIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => '(?, ?)').join(', ');
+    const args = chunk.flatMap((tagId) => [articleId, tagId]);
+    stmts.push({
+      sql: `INSERT OR IGNORE INTO article_tags (article_id, tag_id) VALUES ${placeholders}`,
+      args,
+    });
+  }
+  return stmts;
+}
+
+/** Article row + author/tag links in one batch (atomic on D1/libsql batch). */
+async function upsertArticleWithLinks(
+  db: SqliteDb,
+  input: {
+    articleId: string;
+    article: ParsedArticle;
+    rubricId: string;
+    authorLinks: Array<{ id: string; position: number }>;
+    tagIds: string[];
+  }
+): Promise<void> {
+  const { articleId, article, rubricId, authorLinks, tagIds } = input;
+  const stmts: SqliteStmt[] = [
+    {
+      sql: `
+        INSERT INTO articles (
+          id, language, slug, source, title, subtitle, content_html, plain_text,
+          published_at, updated_at, rubric_id, genre,
+          cover_image, cover_caption, featured
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(language, slug) DO UPDATE SET
+          source = excluded.source,
+          title = excluded.title,
+          subtitle = excluded.subtitle,
+          content_html = excluded.content_html,
+          plain_text = excluded.plain_text,
+          published_at = excluded.published_at,
+          updated_at = excluded.updated_at,
+          rubric_id = excluded.rubric_id,
+          genre = excluded.genre,
+          cover_image = excluded.cover_image,
+          cover_caption = excluded.cover_caption,
+          featured = excluded.featured
+      `,
+      args: [
+        articleId,
+        article.language,
+        article.slug,
+        article.source,
+        article.title,
+        article.subtitle,
+        article.contentHtml,
+        article.plainText,
+        article.publishedAt,
+        article.updatedAt,
+        rubricId,
+        article.genre,
+        article.coverImage,
+        article.coverCaption,
+        article.featured ? 1 : 0,
+      ],
+    },
+    ...buildAuthorLinkStmts(articleId, authorLinks),
+    ...buildTagLinkStmts(articleId, tagIds),
+  ];
+
+  await executeSqliteBatch(db, stmts);
+}
+
+function wrapLibsqlAsSqliteDb(client: {
+  execute: (stmt: string | { sql: string; args?: unknown[] }) => Promise<{ rows: unknown[] }>;
+  batch: (
+    stmts: Array<string | { sql: string; args?: unknown[] }>,
+    mode?: string
+  ) => Promise<Array<{ rows: unknown[] }>>;
+}): SqliteDb {
+  return {
+    async execute(stmt) {
+      const result =
+        typeof stmt === 'string'
+          ? await client.execute(stmt)
+          : await client.execute({ sql: stmt.sql, args: stmt.args ?? [] });
+      return { rows: result.rows as SqliteRow[] };
+    },
+    async batch(stmts) {
+      const prepared = stmts.map((stmt) =>
+        typeof stmt === 'string' ? stmt : { sql: stmt.sql, args: stmt.args ?? [] }
+      );
+      const results = await client.batch(prepared, 'write');
+      return results.map((result) => ({
+        rows: result.rows as SqliteRow[],
+      }));
+    },
+  };
+}
+
 function deterministicUuid(input: string): string {
   const hex = createHash('sha256').update(input).digest('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -265,6 +413,26 @@ function parseTagsField(rawTags: unknown, language: string): ParsedEntity[] {
 
 function uniqueIds(ids: string[]): string[] {
   return [...new Set(ids.filter(Boolean))];
+}
+
+/**
+ * Resolve author FKs in original list order. Keep the first occurrence of each
+ * author id and its original index as `position` (do not densify after dedupe).
+ */
+function resolveAuthorLinks(
+  authors: ParsedAuthor[],
+  authorIdByKey: Map<string, string>
+): Array<{ id: string; position: number }> {
+  const seen = new Set<string>();
+  const links: Array<{ id: string; position: number }> = [];
+  for (let position = 0; position < authors.length; position++) {
+    const author = authors[position];
+    const id = authorIdByKey.get(entityKey(author.language, author.slug)) ?? author.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    links.push({ id, position });
+  }
+  return links;
 }
 
 function entityKey(language: string, slug: string): string {
@@ -643,94 +811,26 @@ async function migrateToSqliteBackend(
         continue;
       }
 
+      // Known PK before the write batch (ON CONFLICT keeps existing id when row already exists).
       const articleId = isExisting ? String(existingArticle.rows[0].id) : article.id;
       const rubricId =
         rubricIdByKey.get(entityKey(article.rubric.language, article.rubric.slug)) ??
         article.rubric.id;
-      const authorIds = uniqueIds(
-        article.authors.map(
-          (author) =>
-            authorIdByKey.get(entityKey(author.language, author.slug)) ?? author.id
-        )
-      );
+      const authorLinks = resolveAuthorLinks(article.authors, authorIdByKey);
       const tagIds = uniqueIds(
         article.tags.map(
           (tag) => tagIdByKey.get(entityKey(tag.language, tag.slug)) ?? tag.id
         )
       );
 
-      await db.execute({
-        sql: `
-          INSERT INTO articles (
-            id, language, slug, source, title, subtitle, content_html, plain_text,
-            published_at, updated_at, rubric_id, genre,
-            cover_image, cover_caption, featured
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(language, slug) DO UPDATE SET
-            source = excluded.source,
-            title = excluded.title,
-            subtitle = excluded.subtitle,
-            content_html = excluded.content_html,
-            plain_text = excluded.plain_text,
-            published_at = excluded.published_at,
-            updated_at = excluded.updated_at,
-            rubric_id = excluded.rubric_id,
-            genre = excluded.genre,
-            cover_image = excluded.cover_image,
-            cover_caption = excluded.cover_caption,
-            featured = excluded.featured
-        `,
-        args: [
-          articleId,
-          article.language,
-          article.slug,
-          article.source,
-          article.title,
-          article.subtitle,
-          article.contentHtml,
-          article.plainText,
-          article.publishedAt,
-          article.updatedAt,
-          rubricId,
-          article.genre,
-          article.coverImage,
-          article.coverCaption,
-          article.featured ? 1 : 0,
-        ],
+      // One D1/libsql batch: article + authors + tags (no BEGIN/COMMIT — D1 rejects them).
+      await upsertArticleWithLinks(db, {
+        articleId,
+        article,
+        rubricId,
+        authorLinks,
+        tagIds,
       });
-
-      await db.execute({
-        sql: 'DELETE FROM article_authors WHERE article_id = ?',
-        args: [articleId],
-      });
-
-      for (let pos = 0; pos < authorIds.length; pos++) {
-        await db.execute({
-          sql: `
-            INSERT INTO article_authors (article_id, author_id, position)
-            VALUES (?, ?, ?)
-            ON CONFLICT(article_id, author_id) DO NOTHING
-          `,
-          args: [articleId, authorIds[pos], pos],
-        });
-      }
-
-      await db.execute({
-        sql: 'DELETE FROM article_tags WHERE article_id = ?',
-        args: [articleId],
-      });
-
-      for (const tagId of tagIds) {
-        await db.execute({
-          sql: `
-            INSERT INTO article_tags (article_id, tag_id)
-            VALUES (?, ?)
-            ON CONFLICT(article_id, tag_id) DO NOTHING
-          `,
-          args: [articleId, tagId],
-        });
-      }
 
       if (isExisting) {
         stats.updated += 1;
@@ -747,8 +847,9 @@ async function migrateToSqliteBackend(
     } catch (error) {
       stats.errors += 1;
       const detail = errorMessage(error);
+      const hint = isSqliteConstraintError(error) ? ' (constraint)' : '';
       console.warn(
-        `${formatProgressPrefix(current, totalArticles)} [${label}] Ошибка статьи ${article.language}/${article.slug}: ${detail} — продолжаем`
+        `${formatProgressPrefix(current, totalArticles)} [${label}] Ошибка статьи ${article.language}/${article.slug}: ${detail}${hint} — продолжаем`
       );
     }
   }
@@ -771,7 +872,7 @@ async function migrateToTurso(
 ): Promise<MigrationStats> {
   const url = process.env.PRIVATE_TURSO_DATABASE_URL?.trim() || 'file:./local.db';
   const authToken = process.env.PRIVATE_TURSO_AUTH_TOKEN?.trim();
-  const db = createLibsqlClient({ url, authToken }) as unknown as SqliteDb;
+  const db = wrapLibsqlAsSqliteDb(createLibsqlClient({ url, authToken }));
   console.log(`[Turso/SQLite] Клиент: ${url}`);
   return migrateToSqliteBackend(articles, options, db, 'Turso/SQLite');
 }
@@ -1215,12 +1316,7 @@ async function migrateToPostgres(
         const rubricId =
           rubricIdByKey.get(entityKey(article.rubric.language, article.rubric.slug)) ??
           article.rubric.id;
-        const authorIds = uniqueIds(
-          article.authors.map(
-            (author) =>
-              authorIdByKey.get(entityKey(author.language, author.slug)) ?? author.id
-          )
-        );
+        const authorLinks = resolveAuthorLinks(article.authors, authorIdByKey);
         const tagIds = uniqueIds(
           article.tags.map(
             (tag) => tagIdByKey.get(entityKey(tag.language, tag.slug)) ?? tag.id
@@ -1269,14 +1365,14 @@ async function migrateToPostgres(
         );
 
         await client.query('DELETE FROM article_authors WHERE article_id = $1', [articleId]);
-        for (let pos = 0; pos < authorIds.length; pos++) {
+        for (const link of authorLinks) {
           await client.query(
             `
               INSERT INTO article_authors (article_id, author_id, position)
               VALUES ($1, $2, $3)
               ON CONFLICT (article_id, author_id) DO NOTHING
             `,
-            [articleId, authorIds[pos], pos]
+            [articleId, link.id, link.position]
           );
         }
 
