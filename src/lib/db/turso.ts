@@ -10,6 +10,7 @@ import type {
   PaginatedResult,
   Rubric,
   RubricWithCount,
+  SearchQueryOptions,
   Tag,
   TagWithCount,
 } from '@/lib/types';
@@ -41,6 +42,8 @@ interface ArticleRow {
 
 export class TursoProvider implements DataProvider {
   private db: SqliteDb;
+  /** Cached probe for `articles_fts` (D1/SQLite FTS5). */
+  private articlesFtsAvailable: boolean | null = null;
 
   /**
    * D1 allows at most 100 bound parameters per query; keep headroom for shared SQLite paths.
@@ -56,6 +59,44 @@ export class TursoProvider implements DataProvider {
     const url = readEnv('PRIVATE_TURSO_DATABASE_URL') || 'file:./.data/local.db';
     const authToken = readEnv('PRIVATE_TURSO_AUTH_TOKEN') || undefined;
     this.db = createClient({ url, authToken }) as unknown as SqliteDb;
+  }
+
+  private async hasArticlesFts(): Promise<boolean> {
+    if (this.articlesFtsAvailable != null) return this.articlesFtsAvailable;
+    try {
+      const res = await this.db.execute({
+        sql: `
+          SELECT 1 AS ok
+          FROM sqlite_master
+          WHERE type = 'table' AND name = 'articles_fts'
+          LIMIT 1
+        `,
+      });
+      this.articlesFtsAvailable = res.rows.length > 0;
+    } catch {
+      this.articlesFtsAvailable = false;
+    }
+    return this.articlesFtsAvailable;
+  }
+
+  /** Escape `%` / `_` / `\` for SQLite `LIKE … ESCAPE '\'`. */
+  private escapeLikePattern(value: string): string {
+    return value.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+  }
+
+  /**
+   * FTS5 MATCH expression: quoted prefix tokens joined with AND.
+   * Returns null when the query has no usable tokens (caller should fall back / return empty).
+   */
+  private buildFtsMatchQuery(raw: string): string | null {
+    const tokens = raw
+      .normalize('NFKC')
+      .split(/[^\p{L}\p{N}]+/u)
+      .map((token) => token.trim())
+      .filter((token) => token.length > 0)
+      .slice(0, 12);
+    if (tokens.length === 0) return null;
+    return tokens.map((token) => `"${token.replace(/"/g, '')}"*`).join(' AND ');
   }
 
   private async hydrateArticles(rows: SqliteRow[]): Promise<Article[]> {
@@ -201,25 +242,119 @@ export class TursoProvider implements DataProvider {
     `;
   }
 
-  private searchFromWhereSql(language?: string): string {
+  /**
+   * Search FROM/WHERE without JOIN fan-out (EXISTS for authors/tags).
+   * When `useFts` is true, article text is matched via `articles_fts` instead of LIKE on plain_text.
+   */
+  private searchFromWhereSql(language: string | undefined, useFts: boolean): string {
     const languageClause = language ? 'a.language = ? AND ' : '';
+    const articleTextMatch = useFts
+      ? `a.id IN (
+          SELECT article_id FROM articles_fts WHERE articles_fts MATCH ?
+        )`
+      : `(
+          a.title LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR a.subtitle LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR a.genre LIKE ? ESCAPE '\\' COLLATE NOCASE
+          OR a.plain_text LIKE ? ESCAPE '\\' COLLATE NOCASE
+        )`;
+
     return `
       FROM articles a
       JOIN rubrics r ON r.id = a.rubric_id
-      LEFT JOIN article_authors aa ON aa.article_id = a.id
-      LEFT JOIN authors au ON au.id = aa.author_id
-      LEFT JOIN article_tags at ON at.article_id = a.id
-      LEFT JOIN tags t ON t.id = at.tag_id
       WHERE ${languageClause}(
-        a.title LIKE ? COLLATE NOCASE
-        OR a.subtitle LIKE ? COLLATE NOCASE
-        OR a.genre LIKE ? COLLATE NOCASE
-        OR a.plain_text LIKE ? COLLATE NOCASE
-        OR r.name LIKE ? COLLATE NOCASE
-        OR au.name LIKE ? COLLATE NOCASE
-        OR t.name LIKE ? COLLATE NOCASE
+        ${articleTextMatch}
+        OR r.name LIKE ? ESCAPE '\\' COLLATE NOCASE
+        OR EXISTS (
+          SELECT 1
+          FROM article_authors aa
+          JOIN authors au ON au.id = aa.author_id
+          WHERE aa.article_id = a.id
+            AND au.name LIKE ? ESCAPE '\\' COLLATE NOCASE
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM article_tags at
+          JOIN tags t ON t.id = at.tag_id
+          WHERE at.article_id = a.id
+            AND t.name LIKE ? ESCAPE '\\' COLLATE NOCASE
+        )
       )
     `;
+  }
+
+  private searchSelectSql(includeBody: boolean): string {
+    const bodyCols = includeBody
+      ? `a.content_html,
+          a.plain_text AS raw_text,`
+      : `'' AS content_html,
+          NULL AS raw_text,`;
+    return `
+        a.id,
+        a.language,
+        a.slug,
+        a.title,
+        a.subtitle,
+        ${bodyCols}
+        a.published_at,
+        a.updated_at,
+        a.genre,
+        a.source,
+        a.cover_image,
+        a.cover_caption,
+        a.featured,
+        r.slug AS rubric_slug,
+        r.name AS rubric_name,
+        r.language AS rubric_language
+    `;
+  }
+
+  private async resolveSearchPlan(
+    query: string,
+    language?: string
+  ): Promise<{ useFts: boolean; args: Array<string | number> } | null> {
+    const q = query.trim();
+    if (!q) return null;
+
+    const likePattern = `%${this.escapeLikePattern(q)}%`;
+    const useFts = await this.hasArticlesFts();
+
+    if (useFts) {
+      const ftsQuery = this.buildFtsMatchQuery(q);
+      if (ftsQuery) {
+        return {
+          useFts: true,
+          args: language
+            ? [language, ftsQuery, likePattern, likePattern, likePattern]
+            : [ftsQuery, likePattern, likePattern, likePattern],
+        };
+      }
+      // No alphanumeric tokens — fall back to LIKE (rubric/author/tag + article fields).
+    }
+
+    return {
+      useFts: false,
+      args: language
+        ? [
+            language,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+          ]
+        : [
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+            likePattern,
+          ],
+    };
   }
 
   async getLatestArticles(
@@ -835,37 +970,23 @@ export class TursoProvider implements DataProvider {
     };
   }
 
-  async searchArticles(query: string, language?: string): Promise<Article[]> {
-    const q = query.trim();
-    if (!q) return [];
-    const pattern = `%${q}%`;
-    const args = language
-      ? [language, pattern, pattern, pattern, pattern, pattern, pattern, pattern]
-      : [pattern, pattern, pattern, pattern, pattern, pattern, pattern];
+  async searchArticles(
+    query: string,
+    language?: string,
+    options?: SearchQueryOptions
+  ): Promise<Article[]> {
+    const plan = await this.resolveSearchPlan(query, language);
+    if (!plan) return [];
 
+    const includeBody = options?.includeBody === true;
     const res = await this.db.execute({
       sql: `
-        SELECT DISTINCT
-          a.id,
-          a.language,
-          a.slug,
-          a.title,
-          a.subtitle,
-          a.content_html,
-          a.plain_text AS raw_text,
-          a.published_at,
-          a.updated_at,
-          a.genre,
-          a.source,
-          a.cover_image,
-          a.cover_caption,
-          a.featured,
-          r.slug AS rubric_slug,
-          r.name AS rubric_name
-        ${this.searchFromWhereSql(language)}
+        SELECT
+          ${this.searchSelectSql(includeBody)}
+        ${this.searchFromWhereSql(language, plan.useFts)}
         ORDER BY a.published_at DESC
       `,
-      args,
+      args: plan.args,
     });
 
     return this.hydrateArticles(res.rows);
@@ -875,12 +996,14 @@ export class TursoProvider implements DataProvider {
     query: string,
     page: number,
     pageSize: number,
-    language?: string
+    language?: string,
+    options?: SearchQueryOptions
   ): Promise<PaginatedResult<Article>> {
-    const q = query.trim();
     const safePageSize = Math.max(1, pageSize);
+    const requestedPage = Math.max(1, page);
 
-    if (!q) {
+    const plan = await this.resolveSearchPlan(query, language);
+    if (!plan) {
       return {
         items: [],
         total: 0,
@@ -890,52 +1013,63 @@ export class TursoProvider implements DataProvider {
       };
     }
 
-    const pattern = `%${q}%`;
-    const args = language
-      ? [language, pattern, pattern, pattern, pattern, pattern, pattern, pattern]
-      : [pattern, pattern, pattern, pattern, pattern, pattern, pattern];
+    const includeBody = options?.includeBody === true;
+    const fromWhere = this.searchFromWhereSql(language, plan.useFts);
+    const selectCols = this.searchSelectSql(includeBody);
 
-    const countRes = await this.db.execute({
-      sql: `SELECT COUNT(DISTINCT a.id) AS total ${this.searchFromWhereSql(language)}`,
-      args,
-    });
-    const total = Number(countRes.rows[0]?.total ?? 0);
-    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
-    const safePage = Math.min(Math.max(1, page), totalPages);
-    const offset = (safePage - 1) * safePageSize;
+    // Single round-trip on the common path: page rows + total via window function.
+    const fetchPage = async (pageNum: number) => {
+      const offset = (pageNum - 1) * safePageSize;
+      return this.db.execute({
+        sql: `
+          SELECT
+            ${selectCols},
+            COUNT(*) OVER() AS total_count
+          ${fromWhere}
+          ORDER BY a.published_at DESC
+          LIMIT ? OFFSET ?
+        `,
+        args: [...plan.args, safePageSize, offset],
+      });
+    };
 
-    const rowsRes = await this.db.execute({
-      sql: `
-        SELECT DISTINCT
-          a.id,
-          a.language,
-          a.slug,
-          a.title,
-          a.subtitle,
-          a.content_html,
-          a.plain_text AS raw_text,
-          a.published_at,
-          a.updated_at,
-          a.genre,
-          a.source,
-          a.cover_image,
-          a.cover_caption,
-          a.featured,
-          r.slug AS rubric_slug,
-          r.name AS rubric_name
-        ${this.searchFromWhereSql(language)}
-        ORDER BY a.published_at DESC
-        LIMIT ? OFFSET ?
-      `,
-      args: [...args, safePageSize, offset],
-    });
+    let safePage = requestedPage;
+    let rowsRes = await fetchPage(safePage);
+    let total = Number(rowsRes.rows[0]?.total_count ?? 0);
+
+    if (rowsRes.rows.length === 0 && requestedPage > 1) {
+      const countRes = await this.db.execute({
+        sql: `SELECT COUNT(*) AS total ${fromWhere}`,
+        args: plan.args,
+      });
+      total = Number(countRes.rows[0]?.total ?? 0);
+      if (total > 0) {
+        const clampedPages = Math.max(1, Math.ceil(total / safePageSize));
+        safePage = Math.min(requestedPage, clampedPages);
+        rowsRes = await fetchPage(safePage);
+        // Race / mismatch: clamped page empty — try the first page once.
+        if (rowsRes.rows.length === 0 && safePage !== 1) {
+          safePage = 1;
+          rowsRes = await fetchPage(1);
+        }
+        if (rowsRes.rows.length > 0) {
+          total = Number(rowsRes.rows[0]?.total_count ?? total);
+        } else {
+          // Never return empty items with a positive total.
+          total = 0;
+          safePage = 1;
+        }
+      }
+    }
+
+    const totalPages = Math.max(1, Math.ceil(total / safePageSize) || 1);
 
     return {
       items: await this.hydrateArticles(rowsRes.rows),
       total,
-      page: safePage,
+      page: total === 0 ? 1 : safePage,
       pageSize: safePageSize,
-      totalPages,
+      totalPages: total === 0 ? 1 : totalPages,
     };
   }
 

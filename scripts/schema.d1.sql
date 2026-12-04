@@ -76,3 +76,30 @@ CREATE INDEX IF NOT EXISTS idx_article_tags_tag_id ON article_tags(tag_id);
 CREATE INDEX IF NOT EXISTS idx_rubrics_language ON rubrics(language);
 CREATE INDEX IF NOT EXISTS idx_authors_language ON authors(language);
 CREATE INDEX IF NOT EXISTS idx_tags_language ON tags(language);
+
+-- Full-text index for search (avoids LIKE '%…%' scans on plain_text at scale).
+-- Existing DBs: also apply scripts/migrate-d1-fts.sql
+CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
+  article_id UNINDEXED,
+  language UNINDEXED,
+  title,
+  subtitle,
+  genre,
+  plain_text,
+  tokenize = 'unicode61 remove_diacritics 2'
+);
+
+CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN
+  INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
+  VALUES (new.id, new.language, new.title, new.subtitle, new.genre, new.plain_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN
+  DELETE FROM articles_fts WHERE article_id = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS articles_fts_au AFTER UPDATE ON articles BEGIN
+  DELETE FROM articles_fts WHERE article_id = old.id;
+  INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
+  VALUES (new.id, new.language, new.title, new.subtitle, new.genre, new.plain_text);
+END;

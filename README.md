@@ -61,10 +61,13 @@ That file is the only Supabase SQL source of truth: `search_vector` + `search_ar
 Works from the current Astro/Vercel SSR runtime via the D1 **HTTP query API** (same SQLite schema as Turso).
 
 1. Create a D1 database in the [Cloudflare dashboard](https://dash.cloudflare.com/) (or `npx wrangler d1 create masthead-news`).
-2. Apply schema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql)
+2. Apply schema: [`scripts/schema.d1.sql`](scripts/schema.d1.sql) (includes FTS5 for search).
+   Existing DBs without FTS: also run [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
+# existing DB upgrade:
+npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/migrate-d1-fts.sql
 ```
 
 3. Env (`PUBLIC_DATA_SOURCE=d1`):

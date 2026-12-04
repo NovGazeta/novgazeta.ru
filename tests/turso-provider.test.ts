@@ -211,6 +211,116 @@ describe('TursoProvider — пагинация по тегам и поиск', (
     const searchByAuthor = await provider.searchArticles('Иван');
     assert.equal(searchByAuthor.length, 1);
     assert.equal(searchByAuthor[0].slug, 's1');
+    assert.equal(searchByAuthor[0].contentHtml, '');
+  });
+
+  it('uses articles_fts when present (no LIKE scan path for body tokens)', async () => {
+    const db = createClient({ url: ':memory:' });
+
+    await db.executeMultiple(`
+      CREATE TABLE rubrics (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (language, slug));
+      CREATE TABLE authors (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', avatar TEXT, UNIQUE (language, slug));
+      CREATE TABLE tags (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (language, slug));
+      CREATE TABLE articles (
+        id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', content_html TEXT NOT NULL DEFAULT '',
+        plain_text TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL, updated_at TEXT,
+        rubric_id TEXT NOT NULL, genre TEXT NOT NULL DEFAULT '', cover_image TEXT,
+        cover_caption TEXT, featured INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (language, slug)
+      );
+      CREATE TABLE article_authors (article_id TEXT NOT NULL, author_id TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (article_id, author_id));
+      CREATE TABLE article_tags (article_id TEXT NOT NULL, tag_id TEXT NOT NULL, PRIMARY KEY (article_id, tag_id));
+      CREATE VIRTUAL TABLE articles_fts USING fts5(
+        article_id UNINDEXED, language UNINDEXED, title, subtitle, genre, plain_text,
+        tokenize = 'unicode61 remove_diacritics 2'
+      );
+
+      INSERT INTO rubrics VALUES ('r1', 'en', 'gorod', 'Город');
+      INSERT INTO authors VALUES ('au1', 'en', 'ivan', 'Иван', '', '', NULL);
+      INSERT INTO articles VALUES
+        ('art1', 'en', 's1', '', 'Заголовок', '', '<p>body</p>', 'уникальный токен метрополитен внутри текста', '2026-10-01T00:00:00.000Z', NULL, 'r1', '', NULL, NULL, 0),
+        ('art2', 'en', 's2', '', 'Другое', '', '<p>x</p>', 'без совпадения', '2026-11-01T00:00:00.000Z', NULL, 'r1', '', NULL, NULL, 0);
+      INSERT INTO article_authors VALUES ('art1', 'au1', 0);
+      INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
+        SELECT id, language, title, subtitle, genre, plain_text FROM articles;
+    `);
+
+    const sqlLog: string[] = [];
+    const loggingDb = {
+      execute: async (stmt: { sql?: string; args?: unknown[] } | string) => {
+        const sql = typeof stmt === 'string' ? stmt : String(stmt.sql || '');
+        sqlLog.push(sql);
+        return db.execute(stmt as never);
+      },
+    };
+
+    const provider = new TursoProvider(loggingDb as never);
+    const found = await provider.searchArticlesPaginated('метрополитен', 1, 10);
+    assert.equal(found.total, 1);
+    assert.equal(found.items[0].slug, 's1');
+    assert.ok(
+      sqlLog.some((sql) => /articles_fts\s+MATCH/i.test(sql)),
+      'expected FTS MATCH query'
+    );
+    assert.ok(
+      !sqlLog.some((sql) => /plain_text\s+LIKE/i.test(sql)),
+      'FTS path should not LIKE plain_text'
+    );
+
+    const withBody = await provider.searchArticles('метрополитен', undefined, {
+      includeBody: true,
+    });
+    assert.match(withBody[0].contentHtml, /body/);
+  });
+
+  it('does not return empty items with a positive total after out-of-range page retry', async () => {
+    const db = createClient({ url: ':memory:' });
+    await db.executeMultiple(`
+      CREATE TABLE rubrics (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (language, slug));
+      CREATE TABLE authors (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', avatar TEXT, UNIQUE (language, slug));
+      CREATE TABLE tags (id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL, name TEXT NOT NULL, UNIQUE (language, slug));
+      CREATE TABLE articles (
+        id TEXT PRIMARY KEY, language TEXT NOT NULL DEFAULT 'en', slug TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', content_html TEXT NOT NULL DEFAULT '',
+        plain_text TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL, updated_at TEXT,
+        rubric_id TEXT NOT NULL, genre TEXT NOT NULL DEFAULT '', cover_image TEXT,
+        cover_caption TEXT, featured INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (language, slug)
+      );
+      CREATE TABLE article_authors (article_id TEXT NOT NULL, author_id TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (article_id, author_id));
+      CREATE TABLE article_tags (article_id TEXT NOT NULL, tag_id TEXT NOT NULL, PRIMARY KEY (article_id, tag_id));
+      INSERT INTO rubrics VALUES ('r1', 'en', 'gorod', 'Город');
+      INSERT INTO articles VALUES
+        ('art1', 'en', 's1', '', 'Match me', '', '', 'needle', '2026-10-01T00:00:00.000Z', NULL, 'r1', '', NULL, NULL, 0);
+    `);
+
+    let pageFetches = 0;
+    const flakyDb = {
+      execute: async (stmt: { sql?: string; args?: unknown[] } | string) => {
+        const sql = typeof stmt === 'string' ? stmt : String(stmt.sql || '');
+        const result = await db.execute(stmt as never);
+        // Simulate COUNT saying matches exist while every paged SELECT returns nothing.
+        if (/COUNT\(\*\)\s+AS\s+total\b/i.test(sql) && !/OVER\s*\(/i.test(sql)) {
+          return { rows: [{ total: 3 }] };
+        }
+        if (/COUNT\(\*\)\s+OVER\s*\(/i.test(sql)) {
+          pageFetches += 1;
+          return { rows: [] };
+        }
+        return result;
+      },
+    };
+
+    const provider = new TursoProvider(flakyDb as never);
+    const page = await provider.searchArticlesPaginated('needle', 9, 10);
+    assert.ok(pageFetches >= 2, 'expected clamped/fallback page fetches');
+    assert.equal(page.items.length, 0);
+    assert.equal(page.total, 0);
+    assert.equal(page.page, 1);
+    assert.equal(page.totalPages, 1);
   });
 
   it('hydrates large result sets without exceeding SQLite/D1 bind limits', async () => {
