@@ -102,7 +102,7 @@ alter table public.articles
   add column if not exists year integer not null default 0;
 
 update public.articles
-set year = extract(year from published_at at time zone 'UTC')::int
+set year = coalesce(extract(year from published_at at time zone 'UTC')::int, 0)
 where year = 0;
 
 create index if not exists idx_articles_year

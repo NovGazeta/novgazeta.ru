@@ -639,7 +639,7 @@ async function ensurePostgresSchema(client: {
   );
   await client.query(`
     UPDATE articles
-    SET year = EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int
+    SET year = COALESCE(EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int, 0)
     WHERE year = 0
   `);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_articles_year_desc ON articles (year DESC)`);
@@ -660,29 +660,78 @@ async function ensureSqliteDictionaryLanguage(db: {
   }
 }
 
-/** D1 CPU limit: never UPDATE all rows with year=0 in one statement. */
-const YEAR_BACKFILL_PAGE_SIZE = 100;
+/**
+ * D1: never UPDATE the whole corpus in one statement (CPU limit), and never fire
+ * huge batches without pacing (10s resource window / "DB is overloaded").
+ */
+const YEAR_BACKFILL_PAGE_SIZE = 40;
+/** Pause between successful year-backfill pages (D1 REST rate / resource window). */
+const YEAR_BACKFILL_PAGE_DELAY_MS = 400;
+const YEAR_BACKFILL_MAX_RETRIES = 6;
 
-async function backfillArticlesYearPage(
-  db: SqliteDb,
-  rows: Array<{ id: string; year: number }>
-): Promise<void> {
-  if (rows.length === 0) return;
-  const stmts: SqliteStmt[] = rows.map((row) => ({
-    sql: 'UPDATE articles SET year = ? WHERE id = ?',
-    args: [row.year, row.id],
-  }));
-  try {
-    await executeSqliteBatch(db, stmts);
-  } catch (error) {
-    if (!isD1CpuLimitError(error) || rows.length === 1) throw error;
-    const mid = Math.ceil(rows.length / 2);
-    await backfillArticlesYearPage(db, rows.slice(0, mid));
-    await backfillArticlesYearPage(db, rows.slice(mid));
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isD1TransientError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes('cpu time limit') ||
+    message.includes('overloaded') ||
+    message.includes('too many resources') ||
+    message.includes('code was updated') ||
+    message.includes('network connection lost') ||
+    message.includes('d1_error') ||
+    message.includes('429') ||
+    message.includes('rate limit')
+  );
+}
+
+async function withD1Retry<T>(
+  label: string,
+  op: string,
+  run: () => Promise<T>
+): Promise<T> {
+  let attempt = 0;
+  let delayMs = 1000;
+  for (;;) {
+    try {
+      return await run();
+    } catch (error) {
+      attempt += 1;
+      if (!isD1TransientError(error) || attempt > YEAR_BACKFILL_MAX_RETRIES) throw error;
+      console.warn(
+        `[${label}] ${op}: ${errorMessage(error)} — retry ${attempt}/${YEAR_BACKFILL_MAX_RETRIES} in ${delayMs}ms`
+      );
+      await sleep(delayMs);
+      delayMs = Math.min(delayMs * 2, 15000);
+    }
   }
 }
 
-/** Add/backfill `articles.year` on older SQLite/D1 databases (chunked for D1). */
+async function backfillArticlesYearPage(db: SqliteDb, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  // One statement per page — far cheaper than N single-row UPDATEs in a batch.
+  const placeholders = ids.map(() => '?').join(', ');
+  try {
+    await db.execute({
+      sql: `
+        UPDATE articles
+        SET year = COALESCE(CAST(strftime('%Y', published_at) AS INTEGER), 0)
+        WHERE id IN (${placeholders})
+      `,
+      args: ids,
+    });
+  } catch (error) {
+    if (!isD1TransientError(error) || ids.length === 1) throw error;
+    const mid = Math.ceil(ids.length / 2);
+    await backfillArticlesYearPage(db, ids.slice(0, mid));
+    await sleep(YEAR_BACKFILL_PAGE_DELAY_MS);
+    await backfillArticlesYearPage(db, ids.slice(mid));
+  }
+}
+
+/** Add/backfill `articles.year` on older SQLite/D1 databases (chunked + paced for D1). */
 async function ensureArticlesYearColumn(db: SqliteDb, label: string): Promise<void> {
   try {
     await db.execute('ALTER TABLE articles ADD COLUMN year INTEGER NOT NULL DEFAULT 0');
@@ -691,78 +740,96 @@ async function ensureArticlesYearColumn(db: SqliteDb, label: string): Promise<vo
     // Column already exists.
   }
 
+  let hitTransient = false;
   try {
-    await db.execute('CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC)');
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC)'
+    const pendingRes = await withD1Retry(label, 'year pending count', () =>
+      db.execute(`
+        SELECT COUNT(*) AS total
+        FROM articles
+        WHERE year IS NULL OR year = 0
+      `)
     );
-  } catch (error) {
-    console.warn(`[${label}] articles.year indexes skipped: ${errorMessage(error)}`);
-  }
-
-  try {
-    const pendingRes = await db.execute(`
-      SELECT COUNT(*) AS total
-      FROM articles
-      WHERE year IS NULL OR year = 0
-    `);
     const pendingTotal = Number(pendingRes.rows[0]?.total ?? 0);
     if (pendingTotal === 0) {
       console.log(`[${label}] articles.year already backfilled — skip`);
-      return;
-    }
+    } else {
+      console.log(
+        `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${YEAR_BACKFILL_PAGE_SIZE}, ${YEAR_BACKFILL_PAGE_DELAY_MS}ms pace)`
+      );
 
-    console.log(
-      `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${YEAR_BACKFILL_PAGE_SIZE})`
-    );
-
-    // Keyset scan so corrupt published_at (year stays 0) cannot loop forever.
-    let done = 0;
-    let afterId = '';
-    for (;;) {
-      const page =
-        afterId === ''
-          ? await db.execute({
-              sql: `
-                SELECT id, published_at
-                FROM articles
-                WHERE year IS NULL OR year = 0
-                ORDER BY id
-                LIMIT ?
-              `,
-              args: [YEAR_BACKFILL_PAGE_SIZE],
-            })
-          : await db.execute({
-              sql: `
-                SELECT id, published_at
-                FROM articles
-                WHERE (year IS NULL OR year = 0) AND id > ?
-                ORDER BY id
-                LIMIT ?
-              `,
-              args: [afterId, YEAR_BACKFILL_PAGE_SIZE],
-            });
-      if (!page.rows.length) break;
-
-      const rows = page.rows.map((row) => ({
-        id: String(row.id),
-        // Unparseable dates stay 0 (excluded from archive via year > 0).
-        year: publicationYearFromIso(String(row.published_at ?? '')),
-      }));
-      await backfillArticlesYearPage(db, rows);
-      afterId = rows[rows.length - 1].id;
-      done += rows.length;
-
-      if (shouldLogProgress(done, pendingTotal, 500) || done >= pendingTotal) {
-        console.log(
-          `${formatProgressPrefix(Math.min(done, pendingTotal), pendingTotal)} [${label}] year backfill`
+      // Keyset scan so corrupt published_at (year stays 0) cannot loop forever.
+      // Indexes are created AFTER backfill so each UPDATE does not maintain year indexes.
+      let done = 0;
+      let afterId = '';
+      for (;;) {
+        const page = await withD1Retry(label, 'year backfill select', () =>
+          afterId === ''
+            ? db.execute({
+                sql: `
+                  SELECT id
+                  FROM articles
+                  WHERE year IS NULL OR year = 0
+                  ORDER BY id
+                  LIMIT ?
+                `,
+                args: [YEAR_BACKFILL_PAGE_SIZE],
+              })
+            : db.execute({
+                sql: `
+                  SELECT id
+                  FROM articles
+                  WHERE (year IS NULL OR year = 0) AND id > ?
+                  ORDER BY id
+                  LIMIT ?
+                `,
+                args: [afterId, YEAR_BACKFILL_PAGE_SIZE],
+              })
         );
+        if (!page.rows.length) break;
+
+        const ids = page.rows.map((row) => String(row.id));
+        await withD1Retry(label, 'year backfill update', () =>
+          backfillArticlesYearPage(db, ids)
+        );
+        afterId = ids[ids.length - 1];
+        done += ids.length;
+
+        if (shouldLogProgress(done, pendingTotal, 500) || done >= pendingTotal) {
+          console.log(
+            `${formatProgressPrefix(Math.min(done, pendingTotal), pendingTotal)} [${label}] year backfill`
+          );
+        }
+
+        await sleep(YEAR_BACKFILL_PAGE_DELAY_MS);
+      }
+
+      console.log(`[${label}] articles.year backfill done (${done} rows)`);
+      if (done >= 1000) {
+        console.log(`[${label}] Waiting 8s after large year backfill before continuing…`);
+        await sleep(8000);
       }
     }
-
-    console.log(`[${label}] articles.year backfill done (${done} rows)`);
   } catch (error) {
+    hitTransient = isD1TransientError(error);
     console.warn(`[${label}] articles.year backfill skipped: ${errorMessage(error)}`);
+  }
+
+  try {
+    await withD1Retry(label, 'year indexes', async () => {
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC)');
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC)'
+      );
+    });
+  } catch (error) {
+    hitTransient = hitTransient || isD1TransientError(error);
+    console.warn(`[${label}] articles.year indexes skipped: ${errorMessage(error)}`);
+  }
+
+  // Let D1's 10s resource window cool down before dictionary/article writes.
+  if (hitTransient) {
+    console.warn(`[${label}] Waiting 12s after D1 overload before continuing migrate…`);
+    await sleep(12000);
   }
 }
 
@@ -792,13 +859,7 @@ const SQLITE_FTS_MIGRATE_FILE = path.resolve(process.cwd(), 'scripts/migrate-d1-
 const FTS_BACKFILL_PAGE_SIZE = 25;
 
 function isD1CpuLimitError(error: unknown): boolean {
-  const message = errorMessage(error).toLowerCase();
-  return (
-    message.includes('cpu time limit') ||
-    message.includes('code was updated') ||
-    message.includes('network connection lost') ||
-    message.includes('d1_error')
-  );
+  return isD1TransientError(error);
 }
 
 async function ensureArticlesFtsSchema(db: SqliteDb, label: string): Promise<void> {
