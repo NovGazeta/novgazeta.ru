@@ -21,7 +21,6 @@ import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
 import {
   ensureArticlesYearColumn,
   ensurePostgresArticlesYear,
-  wrapSqliteDbWithD1Retry,
 } from './backfillArticlesYear';
 
 loadEnvFile(getEnvFlagPath());
@@ -65,8 +64,9 @@ async function main(): Promise<void> {
   const target = (process.env.PUBLIC_DATA_SOURCE || 'd1').toLowerCase();
 
   if (target === 'd1' || target === 'cloudflare-d1' || target === 'cloudflare_d1') {
-    const db = wrapSqliteDbWithD1Retry(createD1Client(), 'Cloudflare D1');
-    await backfillSqlite('Cloudflare D1', db);
+    // No wrapSqliteDbWithD1Retry here — short retries inside the 10s overload window
+    // make D1 worse. ensureArticlesYearColumn paces + cools down on overload.
+    await backfillSqlite('Cloudflare D1', createD1Client());
   } else if (target === 'turso' || target === 'sqlite') {
     const url = process.env.PRIVATE_TURSO_DATABASE_URL?.trim() || 'file:./local.db';
     const authToken = process.env.PRIVATE_TURSO_AUTH_TOKEN?.trim();

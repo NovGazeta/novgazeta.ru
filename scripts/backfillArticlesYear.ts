@@ -4,11 +4,15 @@
  */
 import type { SqliteDb } from '../src/lib/db/sqliteTypes';
 
-/** D1: never UPDATE the whole corpus in one statement (CPU / overload limits). */
-export const YEAR_BACKFILL_PAGE_SIZE = 40;
-/** Pause between successful year-backfill pages (D1 REST rate / resource window). */
-export const YEAR_BACKFILL_PAGE_DELAY_MS = 400;
-export const YEAR_BACKFILL_MAX_RETRIES = 6;
+/** Non-D1 defaults (local Turso / file SQLite can go faster). */
+export const YEAR_BACKFILL_PAGE_SIZE = 80;
+export const YEAR_BACKFILL_PAGE_DELAY_MS = 50;
+/** D1 REST: stay well under the 10s resource window. */
+export const YEAR_BACKFILL_D1_PAGE_SIZE = 15;
+export const YEAR_BACKFILL_D1_PAGE_DELAY_MS = 1500;
+/** After "DB is overloaded", wait out the full resource window before retrying. */
+export const YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS = 12000;
+export const YEAR_BACKFILL_MAX_RETRIES = 8;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -59,6 +63,16 @@ export function isD1TransientError(error: unknown): boolean {
   );
 }
 
+function isD1OverloadError(error: unknown): boolean {
+  const message = errorMessage(error).toLowerCase();
+  return (
+    message.includes('overloaded') ||
+    message.includes('too many resources') ||
+    message.includes('rate limit') ||
+    message.includes('429')
+  );
+}
+
 export async function withD1Retry<T>(
   label: string,
   op: string,
@@ -66,18 +80,22 @@ export async function withD1Retry<T>(
   maxRetries = YEAR_BACKFILL_MAX_RETRIES
 ): Promise<T> {
   let attempt = 0;
-  let delayMs = 1500;
+  let delayMs = 2000;
   for (;;) {
     try {
       return await run();
     } catch (error) {
       attempt += 1;
       if (!isD1TransientError(error) || attempt > maxRetries) throw error;
+      // Overload window is ~10s — retrying sooner just burns the quota again.
+      if (isD1OverloadError(error)) {
+        delayMs = Math.max(delayMs, YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS);
+      }
       console.warn(
         `[${label}] ${op}: ${errorMessage(error)} — retry ${attempt}/${maxRetries} in ${delayMs}ms`
       );
       await sleep(delayMs);
-      delayMs = Math.min(delayMs * 2, 20000);
+      delayMs = Math.min(delayMs * 2, 30000);
     }
   }
 }
@@ -93,7 +111,13 @@ export function wrapSqliteDbWithD1Retry(db: SqliteDb, label: string): SqliteDb {
   };
 }
 
-async function backfillArticlesYearPage(db: SqliteDb, ids: string[]): Promise<void> {
+async function backfillArticlesYearPage(
+  db: SqliteDb,
+  ids: string[],
+  pageDelayMs: number,
+  /** Extra pause between halved retries (D1 overload window; short for local SQLite). */
+  splitDelayMs: number
+): Promise<void> {
   if (ids.length === 0) return;
   // One statement per page — far cheaper than N single-row UPDATEs in a batch.
   const placeholders = ids.map(() => '?').join(', ');
@@ -103,15 +127,16 @@ async function backfillArticlesYearPage(db: SqliteDb, ids: string[]): Promise<vo
         UPDATE articles
         SET year = COALESCE(CAST(strftime('%Y', published_at) AS INTEGER), 0)
         WHERE id IN (${placeholders})
+          AND (year IS NULL OR year = 0)
       `,
       args: ids,
     });
   } catch (error) {
     if (!isD1TransientError(error) || ids.length === 1) throw error;
     const mid = Math.ceil(ids.length / 2);
-    await backfillArticlesYearPage(db, ids.slice(0, mid));
-    await sleep(YEAR_BACKFILL_PAGE_DELAY_MS);
-    await backfillArticlesYearPage(db, ids.slice(mid));
+    await backfillArticlesYearPage(db, ids.slice(0, mid), pageDelayMs, splitDelayMs);
+    await sleep(Math.max(pageDelayMs, splitDelayMs));
+    await backfillArticlesYearPage(db, ids.slice(mid), pageDelayMs, splitDelayMs);
   }
 }
 
@@ -133,6 +158,7 @@ export async function ensureArticlesYearColumn(
 ): Promise<void> {
   const forceBackfill = options.forceBackfill === true;
   const forMigrateContinuation = options.forMigrateContinuation === true;
+  const d1 = isD1MigrateLabel(label);
 
   try {
     await db.execute('ALTER TABLE articles ADD COLUMN year INTEGER NOT NULL DEFAULT 0');
@@ -150,70 +176,141 @@ export async function ensureArticlesYearColumn(
         `article upserts set year. Opt-in: npm run backfill:year`
     );
   } else {
+    let pageSize = d1 ? YEAR_BACKFILL_D1_PAGE_SIZE : YEAR_BACKFILL_PAGE_SIZE;
+    let pageDelayMs = d1 ? YEAR_BACKFILL_D1_PAGE_DELAY_MS : YEAR_BACKFILL_PAGE_DELAY_MS;
+
     try {
-      const pendingRes = await withD1Retry(label, 'year pending count', () =>
-        db.execute(`
+      // Avoid COUNT(*) WHERE year=0 on D1 (full scan burns the resource window up front).
+      let pendingTotal = 0;
+      if (!d1) {
+        const pendingRes = await db.execute(`
           SELECT COUNT(*) AS total
           FROM articles
           WHERE year IS NULL OR year = 0
-        `)
-      );
-      const pendingTotal = Number(pendingRes.rows[0]?.total ?? 0);
-      if (pendingTotal === 0) {
-        console.log(`[${label}] articles.year already backfilled — skip`);
+        `);
+        pendingTotal = Number(pendingRes.rows[0]?.total ?? 0);
+        if (pendingTotal === 0) {
+          console.log(`[${label}] articles.year already backfilled — skip`);
+        }
       } else {
-        console.log(
-          `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${YEAR_BACKFILL_PAGE_SIZE}, ${YEAR_BACKFILL_PAGE_DELAY_MS}ms pace)`
+        const totalRes = await withD1Retry(label, 'year article count', () =>
+          db.execute('SELECT COUNT(*) AS total FROM articles')
         );
+        pendingTotal = Number(totalRes.rows[0]?.total ?? 0);
+        console.log(
+          `[${label}] articles.year backfill over ~${pendingTotal} rows ` +
+            `(chunks of ${pageSize}, ${pageDelayMs}ms pace; PK scan — skips rows already filled)`
+        );
+        // Let the count query clear the resource window before writes.
+        await sleep(YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS);
+      }
 
-        // Keyset scan so corrupt published_at (year stays 0) cannot loop forever.
-        // Indexes are created AFTER backfill so each UPDATE does not maintain year indexes.
-        let done = 0;
-        let afterId = '';
-        for (;;) {
-          const page = await withD1Retry(label, 'year backfill select', () =>
-            afterId === ''
-              ? db.execute({
-                  sql: `
-                    SELECT id
-                    FROM articles
-                    WHERE year IS NULL OR year = 0
-                    ORDER BY id
-                    LIMIT ?
-                  `,
-                  args: [YEAR_BACKFILL_PAGE_SIZE],
-                })
-              : db.execute({
-                  sql: `
-                    SELECT id
-                    FROM articles
-                    WHERE (year IS NULL OR year = 0) AND id > ?
-                    ORDER BY id
-                    LIMIT ?
-                  `,
-                  args: [afterId, YEAR_BACKFILL_PAGE_SIZE],
-                })
+      if (!d1 && pendingTotal === 0) {
+        // already logged skip
+      } else {
+        if (!d1) {
+          console.log(
+            `[${label}] articles.year backfill: ${pendingTotal} rows (chunks of ${pageSize}, ${pageDelayMs}ms pace)`
           );
-          if (!page.rows.length) break;
-
-          const ids = page.rows.map((row) => String(row.id));
-          await withD1Retry(label, 'year backfill update', () =>
-            backfillArticlesYearPage(db, ids)
-          );
-          afterId = ids[ids.length - 1];
-          done += ids.length;
-
-          if (shouldLogProgress(done, pendingTotal, 500) || done >= pendingTotal) {
-            console.log(
-              `${formatProgressPrefix(Math.min(done, pendingTotal), pendingTotal)} [${label}] year backfill`
-            );
-          }
-
-          await sleep(YEAR_BACKFILL_PAGE_DELAY_MS);
         }
 
-        console.log(`[${label}] articles.year backfill done (${done} rows)`);
-        if (forMigrateContinuation && done >= 1000) {
+        // PK keyset scan (cheap). Filter year=0 in UPDATE so we do not re-scan an unindexed year.
+        let done = 0;
+        let updated = 0;
+        let afterId = '';
+        let pages = 0;
+        let consecutiveFailures = 0;
+        const splitDelayMs = d1 ? YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS / 2 : pageDelayMs;
+        const overloadCooldownDownMs = d1 ? YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS : Math.max(pageDelayMs * 2, 200);
+        const maxPageDelayMs = d1 ? 20000 : 2000;
+
+        for (;;) {
+          try {
+            const page =
+              afterId === ''
+                ? await db.execute({
+                    sql: `
+                      SELECT id, year
+                      FROM articles
+                      ORDER BY id
+                      LIMIT ?
+                    `,
+                    args: [pageSize],
+                  })
+                : await db.execute({
+                    sql: `
+                      SELECT id, year
+                      FROM articles
+                      WHERE id > ?
+                      ORDER BY id
+                      LIMIT ?
+                    `,
+                    args: [afterId, pageSize],
+                  });
+
+            if (!page.rows.length) break;
+
+            const pendingIds = page.rows
+              .filter((row) => {
+                const year = Number(row.year ?? 0);
+                return !Number.isFinite(year) || year === 0;
+              })
+              .map((row) => String(row.id));
+
+            if (pendingIds.length > 0) {
+              await backfillArticlesYearPage(db, pendingIds, pageDelayMs, splitDelayMs);
+              updated += pendingIds.length;
+            }
+
+            afterId = String(page.rows[page.rows.length - 1].id);
+            done += page.rows.length;
+            pages += 1;
+            consecutiveFailures = 0;
+
+            // D1 pendingTotal is table size (scan progress via `done`).
+            // Non-D1 pendingTotal is rows with year=0 (completion via `updated`).
+            const progressCurrent = d1 ? done : updated;
+            const progressTotal = Math.max(pendingTotal, progressCurrent, 1);
+            if (
+              shouldLogProgress(progressCurrent, progressTotal, d1 ? 200 : 500) ||
+              progressCurrent >= progressTotal
+            ) {
+              console.log(
+                `${formatProgressPrefix(Math.min(progressCurrent, progressTotal), progressTotal)} [${label}] year backfill (scanned ${done}, updated ${updated})`
+              );
+            }
+
+            await sleep(pageDelayMs);
+            // Extra breathing room every ~20 D1 pages (~10s of work).
+            if (d1 && pages % 20 === 0) {
+              console.log(`[${label}] Cooling down 8s after ${pages} pages…`);
+              await sleep(8000);
+            }
+          } catch (error) {
+            if (!isD1TransientError(error)) throw error;
+            consecutiveFailures += 1;
+            hitTransient = true;
+            if (consecutiveFailures > YEAR_BACKFILL_MAX_RETRIES) {
+              throw error instanceof Error
+                ? error
+                : new Error(
+                    `year backfill failed after ${YEAR_BACKFILL_MAX_RETRIES} consecutive transient errors: ${errorMessage(error)}`
+                  );
+            }
+            pageSize = Math.max(5, Math.floor(pageSize / 2));
+            pageDelayMs = Math.min(Math.max(pageDelayMs * 2, overloadCoolDownMs), maxPageDelayMs);
+            console.warn(
+              `[${label}] year backfill overload — retry ${consecutiveFailures}/${YEAR_BACKFILL_MAX_RETRIES}, ` +
+                `chunks=${pageSize}, pace=${pageDelayMs}ms, wait ${overloadCoolDownMs}ms`
+            );
+            await sleep(overloadCoolDownMs);
+          }
+        }
+
+        console.log(
+          `[${label}] articles.year backfill done (scanned ${done}, updated ${updated})`
+        );
+        if (forMigrateContinuation && updated >= 1000) {
           console.log(`[${label}] Waiting 8s after large year backfill before continuing…`);
           await sleep(8000);
         }
@@ -246,7 +343,7 @@ export async function ensureArticlesYearColumn(
   if (hitTransient) {
     console.warn(`[${label}] Waiting 12s after D1 overload before continuing migrate…`);
     await sleep(12000);
-  } else if (isD1MigrateLabel(label)) {
+  } else if (d1) {
     console.log(`[${label}] Waiting 3s before dictionary sync…`);
     await sleep(3000);
   }
