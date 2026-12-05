@@ -16,7 +16,9 @@ import { splitSqliteStatements } from './splitSqliteStatements';
 import {
   ensureArticlesYearColumn,
   ensurePostgresArticlesYear,
+  isD1MigrateLabel,
   isD1TransientError,
+  sleep,
   wrapSqliteDbWithD1Retry,
 } from './backfillArticlesYear';
 import {
@@ -860,49 +862,85 @@ async function migrateToSqliteBackend(
   const rubricIdByKey = new Map<string, string>();
   const authorIdByKey = new Map<string, string>();
   const tagIdByKey = new Map<string, string>();
+  const d1 = isD1MigrateLabel(label);
+  // D1: one upsert+RETURNING per row (no prior SELECT), paced batches under the 10s window.
+  const dictBatchSize = d1 ? 20 : 100;
+  const dictBatchDelayMs = d1 ? 500 : 0;
 
-  for (const rubric of uniqueRubrics.values()) {
-    const existing = await db.execute({
-      sql: 'SELECT id FROM rubrics WHERE language = ? AND slug = ? LIMIT 1',
-      args: [rubric.language, rubric.slug],
-    });
-    const rubricId = existing.rows[0]?.id ? String(existing.rows[0].id) : rubric.id;
+  async function upsertDictionaryPage<T extends ParsedEntity>(
+    kind: string,
+    items: T[],
+    buildStmt: (item: T) => SqliteStmt,
+    idByKey: Map<string, string>
+  ): Promise<void> {
+    const total = items.length;
+    for (let i = 0; i < total; i += dictBatchSize) {
+      const chunk = items.slice(i, i + dictBatchSize);
+      if (typeof db.batch === 'function' && chunk.length > 1) {
+        const results = await db.batch(chunk.map((item) => buildStmt(item)));
+        for (let j = 0; j < chunk.length; j++) {
+          const item = chunk[j];
+          const returnedId = results[j]?.rows[0]?.id;
+          idByKey.set(
+            entityKey(item.language, item.slug),
+            returnedId != null ? String(returnedId) : item.id
+          );
+        }
+      } else {
+        for (const item of chunk) {
+          const result = await db.execute(buildStmt(item));
+          const returnedId = result.rows[0]?.id;
+          idByKey.set(
+            entityKey(item.language, item.slug),
+            returnedId != null ? String(returnedId) : item.id
+          );
+        }
+      }
 
-    await db.execute({
+      const done = Math.min(i + chunk.length, total);
+      if (shouldLogProgress(done, total, d1 ? 200 : 500) || done >= total) {
+        console.log(
+          `${formatProgressPrefix(done, total)} [${label}] ${kind}`
+        );
+      }
+      if (dictBatchDelayMs > 0 && done < total) {
+        await sleep(dictBatchDelayMs);
+      }
+    }
+  }
+
+  await upsertDictionaryPage(
+    'rubrics',
+    Array.from(uniqueRubrics.values()),
+    (rubric) => ({
       sql: `
         INSERT INTO rubrics (id, language, slug, name)
         VALUES (?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          language = excluded.language,
-          slug = excluded.slug,
+        ON CONFLICT(language, slug) DO UPDATE SET
           name = excluded.name
+        RETURNING id
       `,
-      args: [rubricId, rubric.language, rubric.slug, rubric.name],
-    });
-    rubricIdByKey.set(entityKey(rubric.language, rubric.slug), rubricId);
-  }
+      args: [rubric.id, rubric.language, rubric.slug, rubric.name],
+    }),
+    rubricIdByKey
+  );
 
-  for (const author of uniqueAuthors.values()) {
-    const existing = await db.execute({
-      sql: 'SELECT id FROM authors WHERE language = ? AND slug = ? LIMIT 1',
-      args: [author.language, author.slug],
-    });
-    const authorId = existing.rows[0]?.id ? String(existing.rows[0].id) : author.id;
-
-    await db.execute({
+  await upsertDictionaryPage(
+    'authors',
+    Array.from(uniqueAuthors.values()),
+    (author) => ({
       sql: `
         INSERT INTO authors (id, language, slug, name, role, bio, avatar)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          language = excluded.language,
-          slug = excluded.slug,
+        ON CONFLICT(language, slug) DO UPDATE SET
           name = excluded.name,
           role = CASE WHEN excluded.role != '' THEN excluded.role ELSE authors.role END,
           bio = CASE WHEN excluded.bio != '' THEN excluded.bio ELSE authors.bio END,
           avatar = COALESCE(excluded.avatar, authors.avatar)
+        RETURNING id
       `,
       args: [
-        authorId,
+        author.id,
         author.language,
         author.slug,
         author.name,
@@ -910,30 +948,26 @@ async function migrateToSqliteBackend(
         author.bio,
         author.avatar,
       ],
-    });
-    authorIdByKey.set(entityKey(author.language, author.slug), authorId);
-  }
+    }),
+    authorIdByKey
+  );
 
-  for (const tag of uniqueTags.values()) {
-    const existing = await db.execute({
-      sql: 'SELECT id FROM tags WHERE language = ? AND slug = ? LIMIT 1',
-      args: [tag.language, tag.slug],
-    });
-    const tagId = existing.rows[0]?.id ? String(existing.rows[0].id) : tag.id;
-
-    await db.execute({
+  await upsertDictionaryPage(
+    'tags',
+    Array.from(uniqueTags.values()),
+    (tag) => ({
       sql: `
         INSERT INTO tags (id, language, slug, name)
         VALUES (?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET
-          language = excluded.language,
-          slug = excluded.slug,
+        ON CONFLICT(language, slug) DO UPDATE SET
           name = excluded.name
+        RETURNING id
       `,
-      args: [tagId, tag.language, tag.slug, tag.name],
-    });
-    tagIdByKey.set(entityKey(tag.language, tag.slug), tagId);
-  }
+      args: [tag.id, tag.language, tag.slug, tag.name],
+    }),
+    tagIdByKey
+  );
+
   console.log(
     `[${label}] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
   );
@@ -1006,6 +1040,11 @@ async function migrateToSqliteBackend(
       console.warn(
         `${formatProgressPrefix(current, totalArticles)} [${label}] Ошибка статьи ${article.language}/${article.slug}: ${detail}${hint} — продолжаем`
       );
+    }
+
+    // Keep D1 under the 10s resource window across thousands of article batches.
+    if (d1 && current % 25 === 0) {
+      await sleep(400);
     }
   }
   console.log(

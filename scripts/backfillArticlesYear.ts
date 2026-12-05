@@ -379,8 +379,9 @@ export async function ensureArticlesYearColumn(
     console.warn(`[${label}] Waiting 12s after D1 overload before continuing migrate…`);
     await sleep(12000);
   } else if (d1) {
-    console.log(`[${label}] Waiting 3s before dictionary sync…`);
-    await sleep(3000);
+    // Schema apply already burned part of the 10s window — cool down before dict writes.
+    console.log(`[${label}] Waiting 12s before dictionary sync…`);
+    await sleep(12000);
   }
 }
 
