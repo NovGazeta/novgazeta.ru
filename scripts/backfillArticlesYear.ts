@@ -9,10 +9,15 @@ export const YEAR_BACKFILL_PAGE_SIZE = 80;
 export const YEAR_BACKFILL_PAGE_DELAY_MS = 50;
 /** D1 REST: stay well under the 10s resource window. */
 export const YEAR_BACKFILL_D1_PAGE_SIZE = 15;
-export const YEAR_BACKFILL_D1_PAGE_DELAY_MS = 1500;
-/** After "DB is overloaded", wait out the full resource window before retrying. */
+export const YEAR_BACKFILL_D1_PAGE_DELAY_MS = 1200;
+/** Fast skip when a PK page has no year=0 rows (no UPDATE issued). */
+export const YEAR_BACKFILL_D1_SKIP_DELAY_MS = 150;
+/** After overload: one-shot wait, then resume at this write pace (not stuck at 12s forever). */
 export const YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS = 12000;
+export const YEAR_BACKFILL_D1_POST_OVERLOAD_PAGE_DELAY_MS = 2500;
 export const YEAR_BACKFILL_MAX_RETRIES = 8;
+/** Successful pages before gently recovering chunk size / delay. */
+export const YEAR_BACKFILL_D1_RECOVER_AFTER_PAGES = 30;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -220,9 +225,13 @@ export async function ensureArticlesYearColumn(
         let afterId = '';
         let pages = 0;
         let consecutiveFailures = 0;
+        let consecutiveSuccesses = 0;
+        const basePageSize = pageSize;
+        const basePageDelayMs = pageDelayMs;
         const splitDelayMs = d1 ? YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS / 2 : pageDelayMs;
-        const overloadCooldownDownMs = d1 ? YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS : Math.max(pageDelayMs * 2, 200);
-        const maxPageDelayMs = d1 ? 20000 : 2000;
+        const overloadCooldownDownMs = d1
+          ? YEAR_BACKFILL_D1_OVERLOAD_COOLDOWN_MS
+          : Math.max(pageDelayMs * 2, 200);
 
         for (;;) {
           try {
@@ -266,29 +275,52 @@ export async function ensureArticlesYearColumn(
             done += page.rows.length;
             pages += 1;
             consecutiveFailures = 0;
+            // Only write pages count toward pace recovery — skip bursts must not re-accelerate early.
+            if (pendingIds.length > 0) {
+              consecutiveSuccesses += 1;
+            }
+
+            // Gently recover after a clean stretch of writes (avoid staying stuck at 7/12s forever).
+            if (
+              d1 &&
+              consecutiveSuccesses >= YEAR_BACKFILL_D1_RECOVER_AFTER_PAGES &&
+              (pageSize < basePageSize || pageDelayMs > basePageDelayMs)
+            ) {
+              pageSize = Math.min(basePageSize, pageSize + 2);
+              pageDelayMs = Math.max(basePageDelayMs, Math.floor(pageDelayMs * 0.85));
+              consecutiveSuccesses = 0;
+              console.log(
+                `[${label}] recovering pace — chunks=${pageSize}, pace=${pageDelayMs}ms`
+              );
+            }
 
             // D1 pendingTotal is table size (scan progress via `done`).
             // Non-D1 pendingTotal is rows with year=0 (completion via `updated`).
             const progressCurrent = d1 ? done : updated;
             const progressTotal = Math.max(pendingTotal, progressCurrent, 1);
+            const logStep = d1 ? (pendingIds.length === 0 ? 500 : 150) : 500;
             if (
-              shouldLogProgress(progressCurrent, progressTotal, d1 ? 200 : 500) ||
-              progressCurrent >= progressTotal
+              shouldLogProgress(progressCurrent, progressTotal, logStep) ||
+              progressCurrent >= progressTotal ||
+              (d1 && pages % 40 === 0)
             ) {
               console.log(
-                `${formatProgressPrefix(Math.min(progressCurrent, progressTotal), progressTotal)} [${label}] year backfill (scanned ${done}, updated ${updated})`
+                `${formatProgressPrefix(Math.min(progressCurrent, progressTotal), progressTotal)} [${label}] year backfill (scanned ${done}, updated ${updated}, chunks=${pageSize})`
               );
             }
 
-            await sleep(pageDelayMs);
-            // Extra breathing room every ~20 D1 pages (~10s of work).
-            if (d1 && pages % 20 === 0) {
-              console.log(`[${label}] Cooling down 8s after ${pages} pages…`);
-              await sleep(8000);
-            }
+            // Skip pages (already filled) are cheap SELECTs — don't apply write pacing.
+            const delayThisPage =
+              pendingIds.length === 0
+                ? d1
+                  ? YEAR_BACKFILL_D1_SKIP_DELAY_MS
+                  : 0
+                : pageDelayMs;
+            await sleep(delayThisPage);
           } catch (error) {
             if (!isD1TransientError(error)) throw error;
             consecutiveFailures += 1;
+            consecutiveSuccesses = 0;
             hitTransient = true;
             if (consecutiveFailures > YEAR_BACKFILL_MAX_RETRIES) {
               throw error instanceof Error
@@ -298,12 +330,15 @@ export async function ensureArticlesYearColumn(
                   );
             }
             pageSize = Math.max(5, Math.floor(pageSize / 2));
-            pageDelayMs = Math.min(Math.max(pageDelayMs * 2, overloadCoolDownMs), maxPageDelayMs);
+            // One-shot 12s cool-down, then resume at a moderate write pace — not 12s/page forever.
+            pageDelayMs = d1
+              ? Math.max(YEAR_BACKFILL_D1_POST_OVERLOAD_PAGE_DELAY_MS, basePageDelayMs)
+              : Math.min(pageDelayMs * 2, 2000);
             console.warn(
               `[${label}] year backfill overload — retry ${consecutiveFailures}/${YEAR_BACKFILL_MAX_RETRIES}, ` +
-                `chunks=${pageSize}, pace=${pageDelayMs}ms, wait ${overloadCoolDownMs}ms`
+                `chunks=${pageSize}, pace=${pageDelayMs}ms, cool-down ${overloadCooldownDownMs}ms`
             );
-            await sleep(overloadCoolDownMs);
+            await sleep(overloadCooldownDownMs);
           }
         }
 
