@@ -11,6 +11,7 @@ import { HTML_CDN_CACHE_CONTROL, HTML_CDN_CACHE_CONTROL_SHORT } from '@/lib/cach
 import { getDefaultLocale } from '@/lib/i18n';
 import { resolveLocaleRouting } from '@/lib/localeRouting';
 import { buildMarkdownForPath } from '@/lib/markdownViews';
+import { applySecurityHeaders } from '@/lib/securityHeaders';
 
 function applyHtmlCacheHeaders(pathname: string, response: Response): Response {
   if (response.headers.has('Cache-Control')) {
@@ -27,6 +28,11 @@ function applyHtmlCacheHeaders(pathname: string, response: Response): Response {
   const value = isSearch ? HTML_CDN_CACHE_CONTROL_SHORT : HTML_CDN_CACHE_CONTROL;
   response.headers.set('Cache-Control', value);
   return response;
+}
+
+function finalizeResponse(pathname: string, response: Response): Response {
+  applySecurityHeaders(response.headers);
+  return applyHtmlCacheHeaders(pathname, response);
 }
 
 function isRedirectToHome(response: Response, siteOrigin: string): boolean {
@@ -48,6 +54,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (routing?.type === 'redirect') {
     const response = context.redirect(routing.location, 301);
     appendVaryAccept(response.headers);
+    applySecurityHeaders(response.headers);
     return response;
   }
 
@@ -67,12 +74,16 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const negotiable = isNegotiableDocumentPath(publicPath);
 
   if (negotiable && chosen === null) {
-    return notAcceptableResponse();
+    const response = notAcceptableResponse();
+    applySecurityHeaders(response.headers);
+    return response;
   }
 
   if (negotiable && chosen === 'text/markdown') {
     const view = await buildMarkdownForPath(internalPath, publicPath);
-    return markdownResponse(view.body, { status: view.status });
+    const response = markdownResponse(view.body, { status: view.status });
+    applySecurityHeaders(response.headers);
+    return response;
   }
 
   const response = routing?.type === 'rewrite' ? await next(routing.location) : await next();
@@ -90,9 +101,9 @@ export const onRequest = defineMiddleware(async (context, next) => {
   if (mayBeMissingLocaleGuard) {
     const notFound = await context.rewrite('/404');
     appendVaryAccept(notFound.headers);
-    return applyHtmlCacheHeaders(pathname, notFound);
+    return finalizeResponse(pathname, notFound);
   }
 
   appendVaryAccept(response.headers);
-  return applyHtmlCacheHeaders(pathname, response);
+  return finalizeResponse(pathname, response);
 });
