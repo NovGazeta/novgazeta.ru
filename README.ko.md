@@ -56,15 +56,16 @@ npm run dev:stop
 
 1. [Supabase](https://supabase.com)에서 프로젝트를 만듭니다.
 2. **SQL Editor**를 열고 부트스트랩 단일 파일 [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql)을 붙여 넣어 실행합니다(테이블, FTS, RPC, RLS, 스키마 캐시 재로드). 기존 프로젝트에서도 안전하게 다시 실행해 아카이브용 `articles.year`를 추가/백필할 수 있습니다.
-3. 앱용 env(`PUBLIC_DATA_SOURCE=supabase`):
+3. **기존 프로젝트(10만 건 이상 스케일 업):** [`scripts/migrate-pg-scale.sql`](scripts/migrate-pg-scale.sql)도 한 번 실행하세요 — 비정규화 `month` / `ym` / `reading_minutes` / `search_meta`를 추가하고, 잘린 `search_vector`(`search_meta` 포함)를 재구축하며, 피드/아카이브 복합 인덱스와 `search_articles` / `get_archive_years`를 갱신합니다. 큰 코퍼스에서는 수 분이 걸릴 수 있습니다. 이후 콘텐츠 migrate를 다시 실행해 upsert가 필드를 최신으로 유지하게 하세요.
+4. 앱용 env(`PUBLIC_DATA_SOURCE=supabase`):
    - `PRIVATE_SUPABASE_URL` — 프로젝트 URL
    - `PRIVATE_SUPABASE_KEY` — **anon / publishable** 키(RLS로 읽기 전용)
-4. 콘텐츠 마이그레이션용 env:
+5. 콘텐츠 마이그레이션용 env:
    - `PRIVATE_SUPABASE_SERVICE_ROLE_KEY` 설정(Project Settings → API → `service_role`); upsert 시 RLS 우회
    - `service_role`을 클라이언트에 넣거나 git에 커밋하지 마세요
    - RLS 이후 migrate에는 `PRIVATE_SUPABASE_KEY`만으로는 부족합니다
 
-이 파일이 Supabase SQL의 유일한 소스 오브 트루스입니다: `search_vector` + `search_articles`, `get_authors_paginated`, `get_archive_years`, trigram 인덱스, `anon` / `authenticated`용 SELECT 전용 RLS.
+이 파일이 Supabase SQL의 소스 오브 트루스입니다: 잘린 `search_vector` + GIN/`btree_gin`, `search_articles`, `get_authors_paginated`, `get_archive_years`, trigram 인덱스, `anon` / `authenticated`용 SELECT 전용 RLS. 자체 호스팅 Postgres는 [`scripts/schema.postgres.sql`](scripts/schema.postgres.sql)을 사용하세요(동일한 FTS/인덱스 전략; 프로바이더는 `ILIKE`가 아니라 `websearch_to_tsquery`로 검색).
 
 ### Cloudflare D1 설정
 
@@ -79,6 +80,10 @@ D1 **HTTP 쿼리 API**를 통해 현재 Astro/Vercel SSR 런타임에서 동작�
    (DDL/인덱스만 — 아카이브는 `published_at` 폴백, upsert가 `year`를 기록합니다.
    단계적 백필: `npm run backfill:year` — 큰 코퍼스에 대한 단일 `UPDATE`는
    D1 CPU / overload 제한에 걸립니다).
+   `month` / `ym` / `reading_minutes` / `search_meta`가 필요한 기존 DB는
+   [`scripts/migrate-articles-service-fields.sql`](scripts/migrate-articles-service-fields.sql) 실행
+   (DDL만 — 이후 `npm run migrate`가 upsert 시 값을 채웁니다. FTS 트리거가 `search_meta`를 붙이도록
+   [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)을 다시 적용하세요).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql
