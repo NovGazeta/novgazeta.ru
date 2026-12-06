@@ -265,6 +265,9 @@ const en = {
     'home.pageDescription': 'Latest articles, analysis, publication archive, and author columns',
     'home.feedAria': 'Latest publications',
     'home.empty': 'No published articles yet.',
+    'db.degraded.label': 'Temporary issue',
+    'db.degraded.body':
+      'The content database is temporarily unavailable. Some sections may be empty — please try again shortly.',
     'reading.minutes.one': '{n} minute read',
     'reading.minutes.other': '{n} minutes read',
     'error.404.title': 'Page not found',

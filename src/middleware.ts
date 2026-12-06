@@ -8,6 +8,7 @@ import {
   preferredNegotiableType,
 } from '@/lib/acceptNegotiation';
 import { HTML_CDN_CACHE_CONTROL, HTML_CDN_CACHE_CONTROL_SHORT } from '@/lib/cacheHeaders';
+import { clearDbDegraded } from '@/lib/dbHealth';
 import { getDefaultLocale } from '@/lib/i18n';
 import { resolveLocaleRouting } from '@/lib/localeRouting';
 import { buildMarkdownForPath } from '@/lib/markdownViews';
@@ -48,6 +49,8 @@ function isRedirectToHome(response: Response, siteOrigin: string): boolean {
 }
 
 export const onRequest = defineMiddleware(async (context, next) => {
+  clearDbDegraded();
+
   const pathname = context.url.pathname;
   const routing = resolveLocaleRouting(pathname, context.url.search);
 

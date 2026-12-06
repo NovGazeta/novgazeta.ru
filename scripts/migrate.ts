@@ -33,6 +33,7 @@ import {
   defaultRubricSlug,
 } from '../src/lib/contentFallbacks';
 import { getConfiguredMarkdownRoots } from '../src/lib/db/markdown';
+import { resolvePublishedAt } from '../src/lib/publicationDate';
 import { toSlug } from '../src/lib/translit';
 
 /** Markdown roots: `PRIVATE_MARKDOWN_ARTICLES_DIR` or per-locale `markdownArticlesDir`. */
@@ -546,7 +547,8 @@ async function readMarkdownArticles(): Promise<ParsedArticle[]> {
     const plainText = stripMarkdownToPlainText(content);
 
     const rawDate = data.date || data.publishedAt;
-    const publishedDate = rawDate ? new Date(String(rawDate)) : new Date(0);
+    // Slug path YYYY/MM/DD wins when frontmatter is an import/edit stamp.
+    const publishedDate = resolvePublishedAt(slug, rawDate ? String(rawDate) : null);
     const updatedDate = data.updatedAt ? new Date(String(data.updatedAt)) : null;
 
     items.push({

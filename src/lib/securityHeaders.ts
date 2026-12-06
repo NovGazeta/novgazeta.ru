@@ -9,7 +9,13 @@ export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
 };
 
+/**
+ * Apply security headers in production only.
+ * `Cross-Origin-Opener-Policy: same-origin` breaks Vite HMR locally and can
+ * trigger a tight full-page reload loop against `/`.
+ */
 export function applySecurityHeaders(headers: Headers): void {
+  if (!import.meta.env.PROD) return;
   for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
     if (!headers.has(key)) {
       headers.set(key, value);
