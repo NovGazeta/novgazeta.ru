@@ -33,6 +33,10 @@ interface PgArticleRow {
   raw_text: string | null;
   published_at: string | Date;
   updated_at: string | Date | null;
+  year?: number | null;
+  month?: number | null;
+  ym?: number | null;
+  reading_minutes?: number | null;
   genre: string | null;
   source: string | null;
   cover_image: string | null;
@@ -120,6 +124,13 @@ export class PostgresProvider implements DataProvider {
       rawText: row.raw_text || undefined,
       publishedAt: new Date(row.published_at),
       updatedAt: row.updated_at ? new Date(row.updated_at) : undefined,
+      year: row.year != null && Number(row.year) > 0 ? Number(row.year) : undefined,
+      month: row.month != null && Number(row.month) > 0 ? Number(row.month) : undefined,
+      ym: row.ym != null && Number(row.ym) > 0 ? Number(row.ym) : undefined,
+      readingMinutes:
+        row.reading_minutes != null && Number(row.reading_minutes) > 0
+          ? Number(row.reading_minutes)
+          : undefined,
       rubric: {
         language: String(row.rubric_language || articleLanguage),
         slug: row.rubric_slug || defaultRubricSlug(articleLanguage),
@@ -140,7 +151,12 @@ export class PostgresProvider implements DataProvider {
     };
   }
 
-  private baseSelectSql(): string {
+  private baseSelectSql(includeBody = true): string {
+    const bodyCols = includeBody
+      ? `a.content_html,
+        a.plain_text AS raw_text,`
+      : `''::text AS content_html,
+        NULL::text AS raw_text,`;
     return `
       SELECT
         a.id,
@@ -148,10 +164,13 @@ export class PostgresProvider implements DataProvider {
         a.slug,
         a.title,
         a.subtitle,
-        a.content_html,
-        a.plain_text AS raw_text,
+        ${bodyCols}
         a.published_at,
         a.updated_at,
+        a.year,
+        a.month,
+        a.ym,
+        a.reading_minutes,
         a.genre,
         a.source,
         a.cover_image,
@@ -200,53 +219,46 @@ export class PostgresProvider implements DataProvider {
     `;
   }
 
-  /** Same tokenization as Supabase: strip LIKE wildcards, keep letter/digit tokens. */
-  private searchNeedles(query: string): string[] {
-    const tokens = (query.replace(/[%_]/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []).filter(Boolean);
-    if (tokens.length === 0) return [];
-
-    const needles = new Set<string>();
-    needles.add(tokens.join(' '));
-    for (const token of tokens) {
-      needles.add(token);
-    }
-    return [...needles];
-  }
-
-  private escapeLikePattern(raw: string): string {
-    return raw.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
-  }
-
-  private searchPatterns(query: string): string[] {
-    return this.searchNeedles(query).map((needle) => `%${this.escapeLikePattern(needle)}%`);
-  }
-
-  private searchWhereSql(paramPlaceholders: string[], languageParam?: string): string {
-    const groups = paramPlaceholders.map(
-      (paramPlaceholder) => `
-        (
-          a.title ILIKE ${paramPlaceholder} ESCAPE '\\'
-          OR COALESCE(a.subtitle, '') ILIKE ${paramPlaceholder} ESCAPE '\\'
-          OR COALESCE(a.genre, '') ILIKE ${paramPlaceholder} ESCAPE '\\'
-          OR COALESCE(a.plain_text, '') ILIKE ${paramPlaceholder} ESCAPE '\\'
-          OR COALESCE(r.name, '') ILIKE ${paramPlaceholder} ESCAPE '\\'
-          OR EXISTS (
-            SELECT 1
-            FROM article_authors aa
-            JOIN authors au ON au.id = aa.author_id
-            WHERE aa.article_id = a.id AND au.name ILIKE ${paramPlaceholder} ESCAPE '\\'
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM article_tags at
-            JOIN tags t ON t.id = at.tag_id
-            WHERE at.article_id = a.id AND t.name ILIKE ${paramPlaceholder} ESCAPE '\\'
-          )
-        )`
-    );
-
+  /**
+   * FTS via articles.search_vector (+ author/tag/rubric name indexes).
+   * Hit sets start from GIN indexes, then join to article ids.
+   * Requires schema.postgres.sql / migrate-pg-scale.sql.
+   */
+  private searchWhereSql(queryParam: string, languageParam?: string): string {
     const languageClause = languageParam ? `a.language = ${languageParam} AND ` : '';
-    return `WHERE ${languageClause}(${groups.join('\n        OR')})`;
+    return `
+      WHERE ${languageClause}a.id IN (
+        SELECT id
+        FROM articles
+        WHERE search_vector @@ websearch_to_tsquery('simple', ${queryParam})
+          ${languageParam ? `AND language = ${languageParam}` : ''}
+
+        UNION
+
+        SELECT a2.id
+        FROM rubrics r
+        JOIN articles a2 ON a2.rubric_id = r.id
+        WHERE to_tsvector('simple', coalesce(r.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
+          ${languageParam ? `AND a2.language = ${languageParam}` : ''}
+
+        UNION
+
+        SELECT a2.id
+        FROM authors au
+        JOIN article_authors aa ON aa.author_id = au.id
+        JOIN articles a2 ON a2.id = aa.article_id
+        WHERE to_tsvector('simple', coalesce(au.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
+          ${languageParam ? `AND a2.language = ${languageParam}` : ''}
+
+        UNION
+
+        SELECT a2.id
+        FROM tags t
+        JOIN article_tags at ON at.tag_id = t.id
+        JOIN articles a2 ON a2.id = at.article_id
+        WHERE to_tsvector('simple', coalesce(t.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
+          ${languageParam ? `AND a2.language = ${languageParam}` : ''}
+      )`;
   }
 
   async getLatestArticles(
@@ -272,11 +284,11 @@ export class PostgresProvider implements DataProvider {
 
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql()} WHERE a.language = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
+          `${this.baseSelectSql(false)} WHERE a.language = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
           [language, safePageSize, offset]
         )
       : await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql()} ORDER BY a.published_at DESC LIMIT $1 OFFSET $2`,
+          `${this.baseSelectSql(false)} ORDER BY a.published_at DESC LIMIT $1 OFFSET $2`,
           [safePageSize, offset]
         );
 
@@ -528,7 +540,7 @@ export class PostgresProvider implements DataProvider {
     const artRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
+            ${this.baseSelectSql(false)}
             JOIN article_authors aa ON aa.article_id = a.id
             WHERE aa.author_id = $1 AND a.language = $2
             ORDER BY a.published_at DESC
@@ -537,7 +549,7 @@ export class PostgresProvider implements DataProvider {
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
+            ${this.baseSelectSql(false)}
             JOIN article_authors aa ON aa.article_id = a.id
             WHERE aa.author_id = $1
             ORDER BY a.published_at DESC
@@ -620,7 +632,7 @@ export class PostgresProvider implements DataProvider {
     const artRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
+            ${this.baseSelectSql(false)}
             JOIN article_authors aa ON aa.article_id = a.id
             WHERE aa.author_id = $1 AND a.language = $2
             ORDER BY a.published_at DESC
@@ -630,7 +642,7 @@ export class PostgresProvider implements DataProvider {
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
+            ${this.baseSelectSql(false)}
             JOIN article_authors aa ON aa.article_id = a.id
             WHERE aa.author_id = $1
             ORDER BY a.published_at DESC
@@ -787,11 +799,11 @@ export class PostgresProvider implements DataProvider {
 
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql()} WHERE a.rubric_id = $1 AND a.language = $2 ORDER BY a.published_at DESC LIMIT $3 OFFSET $4`,
+          `${this.baseSelectSql(false)} WHERE a.rubric_id = $1 AND a.language = $2 ORDER BY a.published_at DESC LIMIT $3 OFFSET $4`,
           [rubricRow.id, language, safePageSize, offset]
         )
       : await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql()} WHERE a.rubric_id = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
+          `${this.baseSelectSql(false)} WHERE a.rubric_id = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
           [rubricRow.id, safePageSize, offset]
         );
 
@@ -864,7 +876,7 @@ export class PostgresProvider implements DataProvider {
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
+            ${this.baseSelectSql(false)}
             JOIN article_tags at ON at.article_id = a.id
             WHERE at.tag_id = $1 AND a.language = $2
             ORDER BY a.published_at DESC
@@ -874,7 +886,7 @@ export class PostgresProvider implements DataProvider {
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
+            ${this.baseSelectSql(false)}
             JOIN article_tags at ON at.article_id = a.id
             WHERE at.tag_id = $1
             ORDER BY a.published_at DESC
@@ -895,11 +907,27 @@ export class PostgresProvider implements DataProvider {
     };
   }
 
-  /** Prefer denormalized `year`; fall back to published_at while backfill is pending. */
+  /**
+   * Denormalized `year` (partial index WHERE year > 0).
+   * Fallback for rows still at 0 during/before backfill.
+   */
   private effectiveYearSql(alias = ''): string {
     const col = alias ? `${alias}.year` : 'year';
     const published = alias ? `${alias}.published_at` : 'published_at';
-    return `COALESCE(NULLIF(${col}, 0), EXTRACT(YEAR FROM ${published} AT TIME ZONE 'UTC')::int)`;
+    return `CASE WHEN ${col} > 0 THEN ${col} ELSE EXTRACT(YEAR FROM ${published} AT TIME ZONE 'UTC')::int END`;
+  }
+
+  /** Archive year filter that can use idx on year for the common backfilled path. */
+  private yearFilterSql(alias: string, yearParam: string): string {
+    const col = `${alias}.year`;
+    const published = `${alias}.published_at`;
+    return `(
+      ${col} = ${yearParam}
+      OR (
+        ${col} = 0
+        AND EXTRACT(YEAR FROM ${published} AT TIME ZONE 'UTC')::int = ${yearParam}
+      )
+    )`;
   }
 
   async getArchiveYears(language?: string): Promise<{ year: number; count: number }[]> {
@@ -950,15 +978,15 @@ export class PostgresProvider implements DataProvider {
   ): Promise<PaginatedResult<Article>> {
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
-    const yearExpr = this.effectiveYearSql('a');
+    const yearFilter = this.yearFilterSql('a', '$1');
 
     const countRes = language
       ? await this.pool.query<{ total: string | number }>(
-          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearExpr} = $1 AND a.language = $2`,
+          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearFilter} AND a.language = $2`,
           [year, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearExpr} = $1`,
+          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearFilter}`,
           [year]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -969,8 +997,8 @@ export class PostgresProvider implements DataProvider {
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
-            WHERE ${yearExpr} = $1 AND a.language = $2
+            ${this.baseSelectSql(false)}
+            WHERE ${yearFilter} AND a.language = $2
             ORDER BY a.published_at DESC
             LIMIT $3 OFFSET $4
           `,
@@ -978,8 +1006,8 @@ export class PostgresProvider implements DataProvider {
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql()}
-            WHERE ${yearExpr} = $1
+            ${this.baseSelectSql(false)}
+            WHERE ${yearFilter}
             ORDER BY a.published_at DESC
             LIMIT $2 OFFSET $3
           `,
@@ -1008,17 +1036,14 @@ export class PostgresProvider implements DataProvider {
     const q = query.trim();
     if (!q) return [];
 
-    const patterns = this.searchPatterns(q);
-    if (patterns.length === 0) return [];
-
-    const offset = language ? 1 : 0;
-    const placeholders = patterns.map((_, i) => `$${i + 1 + offset}`);
     const languageParam = language ? '$1' : undefined;
-    const args = language ? [language, ...patterns] : patterns;
+    const queryParam = language ? '$2' : '$1';
+    const args = language ? [language, q] : [q];
+    const includeBody = options?.includeBody === true;
     const res = await this.pool.query<PgArticleRow>(
       `
-        ${this.baseSelectSql()}
-        ${this.searchWhereSql(placeholders, languageParam)}
+        ${this.baseSelectSql(includeBody)}
+        ${this.searchWhereSql(queryParam, languageParam)}
         ORDER BY a.published_at DESC
       `,
       args
@@ -1051,28 +1076,16 @@ export class PostgresProvider implements DataProvider {
       };
     }
 
-    const patterns = this.searchPatterns(q);
-    if (patterns.length === 0) {
-      return {
-        items: [],
-        total: 0,
-        page: 1,
-        pageSize: safePageSize,
-        totalPages: 1,
-      };
-    }
-
-    const offset = language ? 1 : 0;
-    const placeholders = patterns.map((_, i) => `$${i + 1 + offset}`);
     const languageParam = language ? '$1' : undefined;
-    const args = language ? [language, ...patterns] : patterns;
+    const queryParam = language ? '$2' : '$1';
+    const args = language ? [language, q] : [q];
+    const includeBody = options?.includeBody === true;
 
     const countRes = await this.pool.query<{ total: string | number }>(
       `
         SELECT COUNT(*)::int AS total
         FROM articles a
-        LEFT JOIN rubrics r ON r.id = a.rubric_id
-        ${this.searchWhereSql(placeholders, languageParam)}
+        ${this.searchWhereSql(queryParam, languageParam)}
       `,
       args
     );
@@ -1080,13 +1093,15 @@ export class PostgresProvider implements DataProvider {
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
     const safePage = Math.min(requestedPage, totalPages);
     const pageOffset = (safePage - 1) * safePageSize;
+    const limitParam = `$${args.length + 1}`;
+    const offsetParam = `$${args.length + 2}`;
 
     const rowsRes = await this.pool.query<PgArticleRow>(
       `
-        ${this.baseSelectSql()}
-        ${this.searchWhereSql(placeholders, languageParam)}
+        ${this.baseSelectSql(includeBody)}
+        ${this.searchWhereSql(queryParam, languageParam)}
         ORDER BY a.published_at DESC
-        LIMIT $${patterns.length + 1 + offset} OFFSET $${patterns.length + 2 + offset}
+        LIMIT ${limitParam} OFFSET ${offsetParam}
       `,
       [...args, safePageSize, pageOffset]
     );
@@ -1112,14 +1127,8 @@ export class PostgresProvider implements DataProvider {
       typeof options?.limit === 'number' && options.limit > 0
         ? Math.floor(options.limit)
         : undefined;
-    let select = this.baseSelectSql();
-    if (!includeBody) {
-      select = select
-        .replace('a.content_html,', "''::text AS content_html,")
-        .replace('a.plain_text AS raw_text,', 'NULL::text AS raw_text,');
-    }
     const args: unknown[] = [];
-    let sql = select;
+    let sql = this.baseSelectSql(includeBody);
     if (language) {
       args.push(language);
       sql += ` WHERE a.language = $${args.length}`;

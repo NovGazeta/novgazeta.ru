@@ -4,8 +4,10 @@
 -- Apply once on a new project (or re-run safely on an existing one):
 --   Supabase Dashboard → SQL Editor → New query → paste this file → Run.
 --
--- Includes: tables, indexes, pg_trgm, FTS (search_vector), RPCs, RLS/GRANTs.
+-- Includes: tables, indexes, pg_trgm, btree_gin, FTS (search_vector), RPCs, RLS/GRANTs.
+-- Tuned for 100k+ articles (composite feed/archive indexes, truncated body FTS).
 -- Idempotent: IF NOT EXISTS / OR REPLACE / DROP POLICY IF EXISTS.
+-- Existing DBs with unbounded search_vector: also run scripts/migrate-pg-scale.sql once.
 -- Ends with NOTIFY so PostgREST reloads the schema cache.
 --
 -- Keys
@@ -66,8 +68,13 @@ create table if not exists public.articles (
   plain_text text not null default '',
   published_at timestamptz not null,
   updated_at timestamptz,
-  -- UTC calendar year of published_at — denormalized for archive listings.
+  -- Denormalized from published_at (UTC) — set at migrate/upsert.
   year integer not null default 0,
+  month integer not null default 0,
+  ym integer not null default 0,
+  reading_minutes integer not null default 0,
+  -- Rubric + authors + tags (+ genre) for FTS without JOINs.
+  search_meta text not null default '',
   rubric_id text not null references public.rubrics(id) on delete restrict,
   genre text not null default '',
   cover_image text,
@@ -90,26 +97,48 @@ create table if not exists public.article_tags (
 );
 
 -- ---------------------------------------------------------------------------
--- Indexes
+-- Indexes (feed / archive / joins — equality columns leftmost)
 -- ---------------------------------------------------------------------------
 
 create index if not exists idx_articles_published_at
   on public.articles (published_at desc);
 
--- Upgrade older installs that predate articles.year (CREATE TABLE IF NOT EXISTS
--- does not add columns to existing tables).
-alter table public.articles
-  add column if not exists year integer not null default 0;
+-- Upgrade older installs (CREATE TABLE IF NOT EXISTS does not add columns).
+alter table public.articles add column if not exists year integer not null default 0;
+alter table public.articles add column if not exists month integer not null default 0;
+alter table public.articles add column if not exists ym integer not null default 0;
+alter table public.articles add column if not exists reading_minutes integer not null default 0;
+alter table public.articles add column if not exists search_meta text not null default '';
 
 update public.articles
-set year = coalesce(extract(year from published_at at time zone 'UTC')::int, 0)
-where year = 0;
+set
+  year = coalesce(extract(year from published_at at time zone 'UTC')::int, 0),
+  month = coalesce(extract(month from published_at at time zone 'UTC')::int, 0),
+  ym = (
+    coalesce(extract(year from published_at at time zone 'UTC')::int, 0) * 100
+    + coalesce(extract(month from published_at at time zone 'UTC')::int, 0)
+  )
+where year = 0 or month = 0 or ym = 0;
 
 create index if not exists idx_articles_year
-  on public.articles (year desc);
+  on public.articles (year desc)
+  where year > 0;
 
 create index if not exists idx_articles_language_year
-  on public.articles (language, year desc);
+  on public.articles (language, year desc)
+  where year > 0;
+
+create index if not exists idx_articles_language_year_published
+  on public.articles (language, year desc, published_at desc)
+  where year > 0;
+
+create index if not exists idx_articles_language_ym
+  on public.articles (language, ym desc)
+  where ym > 0;
+
+create index if not exists idx_articles_language_year_month_published
+  on public.articles (language, year desc, month desc, published_at desc)
+  where year > 0;
 
 create index if not exists idx_articles_language_published
   on public.articles (language, published_at desc);
@@ -117,17 +146,26 @@ create index if not exists idx_articles_language_published
 create index if not exists idx_articles_rubric_published
   on public.articles (rubric_id, published_at desc);
 
+create index if not exists idx_articles_rubric_language_published
+  on public.articles (rubric_id, language, published_at desc);
+
 create index if not exists idx_articles_rubric_id
   on public.articles (rubric_id);
 
 create index if not exists idx_article_authors_author_id
   on public.article_authors (author_id);
 
+create index if not exists idx_article_authors_author_article
+  on public.article_authors (author_id, article_id);
+
 create index if not exists idx_article_authors_article_pos
   on public.article_authors (article_id, position asc);
 
 create index if not exists idx_article_tags_tag_id
   on public.article_tags (tag_id);
+
+create index if not exists idx_article_tags_tag_article
+  on public.article_tags (tag_id, article_id);
 
 create index if not exists idx_rubrics_language
   on public.rubrics (language);
@@ -138,7 +176,16 @@ create index if not exists idx_authors_language
 create index if not exists idx_tags_language
   on public.tags (language);
 
--- Trigram indexes (partial name / title matches; complements FTS)
+create index if not exists idx_rubrics_language_slug
+  on public.rubrics (language, slug);
+
+create index if not exists idx_authors_language_slug
+  on public.authors (language, slug);
+
+create index if not exists idx_tags_language_slug
+  on public.tags (language, slug);
+
+-- Trigram indexes (short fields / dictionary names; never plain_text)
 create extension if not exists pg_trgm;
 
 create index if not exists idx_articles_title_trgm
@@ -163,8 +210,11 @@ create index if not exists idx_tags_name_trgm
 -- Full-text search (tsvector + GIN)
 -- ---------------------------------------------------------------------------
 -- Config `simple`: works for mixed ru/en without stemming mismatch.
--- Weights: A title, B subtitle, C genre, D body (plain_text).
--- Generated STORED column backfills existing rows automatically.
+-- Weights: A title, B subtitle, C genre, D body (first 20k of plain_text).
+-- Cap body tokens so the GIN index stays usable past 100k articles.
+-- Fresh installs only; existing unbounded search_vector → migrate-pg-scale.sql.
+
+create extension if not exists btree_gin;
 
 do $$
 begin
@@ -181,13 +231,26 @@ begin
         setweight(to_tsvector('simple', coalesce(title, '')), 'A')
         || setweight(to_tsvector('simple', coalesce(subtitle, '')), 'B')
         || setweight(to_tsvector('simple', coalesce(genre, '')), 'C')
-        || setweight(to_tsvector('simple', coalesce(plain_text, '')), 'D')
+        || setweight(to_tsvector('simple', coalesce(search_meta, '')), 'B')
+        || setweight(to_tsvector('simple', left(coalesce(plain_text, ''), 20000)), 'D')
       ) stored;
   end if;
 end $$;
 
 create index if not exists idx_articles_search_vector
   on public.articles using gin (search_vector);
+
+create index if not exists idx_articles_language_search_vector
+  on public.articles using gin (language, search_vector);
+
+create index if not exists idx_authors_name_fts
+  on public.authors using gin (to_tsvector('simple', coalesce(name, '')));
+
+create index if not exists idx_tags_name_fts
+  on public.tags using gin (to_tsvector('simple', coalesce(name, '')));
+
+create index if not exists idx_rubrics_name_fts
+  on public.rubrics using gin (to_tsvector('simple', coalesce(name, '')));
 
 -- ---------------------------------------------------------------------------
 -- RPC: authors list with article counts (used by SupabaseProvider)
@@ -255,9 +318,10 @@ grant execute on function public.get_authors_paginated(integer, integer)
 -- ---------------------------------------------------------------------------
 -- RPC: full-text article search (used by SupabaseProvider)
 -- ---------------------------------------------------------------------------
--- Matches article search_vector (ranked) plus author / rubric / tag names.
--- websearch_to_tsquery supports quotes, or, -negation (Postgres websearch syntax).
--- p_language null = all locales; p_limit null = no LIMIT (caller paginates in app).
+-- Primary path: articles.search_vector GIN (+ optional language via btree_gin).
+-- Meta path: EXISTS against FTS indexes on author/tag/rubric names (no per-row
+-- to_tsvector on the articles join). Newest first; rank is secondary.
+-- p_language null = all locales; p_limit null = no LIMIT (caller paginates).
 
 create or replace function public.search_articles(
   p_query text,
@@ -292,13 +356,14 @@ as $$
 
     union all
 
+    -- Start from matching rubrics (GIN on name), then articles — not a full scan.
     select
       a.id,
       0.28::real as rank,
       a.published_at
-    from public.articles a
-    inner join public.rubrics r on r.id = a.rubric_id
+    from public.rubrics r
     cross join q
+    inner join public.articles a on a.rubric_id = r.id
     where q.tsq::text <> ''
       and to_tsvector('simple', coalesce(r.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
@@ -309,10 +374,10 @@ as $$
       a.id,
       0.36::real as rank,
       a.published_at
-    from public.articles a
-    inner join public.article_authors aa on aa.article_id = a.id
-    inner join public.authors au on au.id = aa.author_id
+    from public.authors au
     cross join q
+    inner join public.article_authors aa on aa.author_id = au.id
+    inner join public.articles a on a.id = aa.article_id
     where q.tsq::text <> ''
       and to_tsvector('simple', coalesce(au.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
@@ -323,10 +388,10 @@ as $$
       a.id,
       0.32::real as rank,
       a.published_at
-    from public.articles a
-    inner join public.article_tags atg on atg.article_id = a.id
-    inner join public.tags t on t.id = atg.tag_id
+    from public.tags t
     cross join q
+    inner join public.article_tags atg on atg.tag_id = t.id
+    inner join public.articles a on a.id = atg.article_id
     where q.tsq::text <> ''
       and to_tsvector('simple', coalesce(t.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
@@ -346,7 +411,6 @@ as $$
       b.published_at,
       count(*) over ()::bigint as total_count
     from best b
-    -- Site search + Search for Agents: newest articles first (rank is secondary).
     order by b.published_at desc, b.rank desc, b.id
   )
   select
@@ -378,15 +442,16 @@ stable
 security invoker
 set search_path = public
 as $$
+  -- Prefer denormalized year (partial index). Fallback only for rows still at 0.
   select
     pub_year as year,
     count(*)::bigint as article_count
   from (
     select
-      coalesce(
-        nullif(a.year, 0),
-        extract(year from a.published_at at time zone 'UTC')::int
-      ) as pub_year
+      case
+        when a.year > 0 then a.year
+        else extract(year from a.published_at at time zone 'UTC')::int
+      end as pub_year
     from public.articles a
     where p_language is null or a.language = p_language
   ) as t

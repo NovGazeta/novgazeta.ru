@@ -46,6 +46,14 @@ export interface Article {
   rawText?: string;
   publishedAt: Date;
   updatedAt?: Date;
+  /** Denormalized UTC calendar year (articles.year). */
+  year?: number;
+  /** Denormalized UTC month 1–12 (articles.month). */
+  month?: number;
+  /** Denormalized YYYYMM (articles.ym). */
+  ym?: number;
+  /** Precomputed reading time from migrate (articles.reading_minutes). */
+  readingMinutes?: number;
   rubric: Rubric;
   genre: string;
   source?: string;

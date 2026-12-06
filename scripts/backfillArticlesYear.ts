@@ -385,21 +385,81 @@ export async function ensureArticlesYearColumn(
   }
 }
 
-/** Postgres / Supabase (direct) year column + backfill. */
+/** DDL-only service columns for SQLite/D1 (values filled on upsert / migrate). */
+export async function ensureArticlesServiceColumns(
+  db: SqliteDb,
+  label: string
+): Promise<void> {
+  const columns: Array<{ name: string; ddl: string }> = [
+    { name: 'month', ddl: 'ALTER TABLE articles ADD COLUMN month INTEGER NOT NULL DEFAULT 0' },
+    { name: 'ym', ddl: 'ALTER TABLE articles ADD COLUMN ym INTEGER NOT NULL DEFAULT 0' },
+    {
+      name: 'reading_minutes',
+      ddl: 'ALTER TABLE articles ADD COLUMN reading_minutes INTEGER NOT NULL DEFAULT 0',
+    },
+    {
+      name: 'search_meta',
+      ddl: "ALTER TABLE articles ADD COLUMN search_meta TEXT NOT NULL DEFAULT ''",
+    },
+  ];
+  for (const col of columns) {
+    try {
+      await db.execute(col.ddl);
+      console.log(`[${label}] Added articles.${col.name} column`);
+    } catch {
+      // Column already exists.
+    }
+  }
+  try {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_articles_language_ym ON articles(language, ym DESC)'
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_articles_language_year_month ON articles(language, year DESC, month DESC)'
+    );
+  } catch (error) {
+    console.warn(`[${label}] service-field indexes skipped:`, error);
+  }
+}
+
+/** Postgres / Supabase (direct) denormalized calendar + service columns. */
 export async function ensurePostgresArticlesYear(client: {
   query: (sql: string, params?: unknown[]) => Promise<unknown>;
 }): Promise<void> {
   await client.query(
     `ALTER TABLE articles ADD COLUMN IF NOT EXISTS year INTEGER NOT NULL DEFAULT 0`
   );
+  await client.query(
+    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS month INTEGER NOT NULL DEFAULT 0`
+  );
+  await client.query(`ALTER TABLE articles ADD COLUMN IF NOT EXISTS ym INTEGER NOT NULL DEFAULT 0`);
+  await client.query(
+    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS reading_minutes INTEGER NOT NULL DEFAULT 0`
+  );
+  await client.query(
+    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS search_meta TEXT NOT NULL DEFAULT ''`
+  );
   await client.query(`
     UPDATE articles
-    SET year = COALESCE(EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int, 0)
-    WHERE year = 0
+    SET
+      year = COALESCE(EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int, 0),
+      month = COALESCE(EXTRACT(MONTH FROM published_at AT TIME ZONE 'UTC')::int, 0),
+      ym = (
+        COALESCE(EXTRACT(YEAR FROM published_at AT TIME ZONE 'UTC')::int, 0) * 100
+        + COALESCE(EXTRACT(MONTH FROM published_at AT TIME ZONE 'UTC')::int, 0)
+      )
+    WHERE year = 0 OR month = 0 OR ym = 0
   `);
   await client.query(`CREATE INDEX IF NOT EXISTS idx_articles_year_desc ON articles (year DESC)`);
   await client.query(
     `CREATE INDEX IF NOT EXISTS idx_articles_language_year_desc ON articles (language, year DESC)`
   );
-  console.log('[PostgreSQL] articles.year column, backfill, and indexes ensured');
+  await client.query(
+    `CREATE INDEX IF NOT EXISTS idx_articles_language_ym_desc ON articles (language, ym DESC)`
+  );
+  await client.query(`
+    CREATE INDEX IF NOT EXISTS idx_articles_language_year_month_published_desc
+    ON articles (language, year DESC, month DESC, published_at DESC)
+  `);
+  console.log('[PostgreSQL] articles service columns (year/month/ym/…) ensured');
 }

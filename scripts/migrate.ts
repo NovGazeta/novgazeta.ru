@@ -14,6 +14,7 @@ import type { SqliteDb, SqliteRow } from '../src/lib/db/sqliteTypes';
 import { getEnvFlagPath, loadEnvFile } from '../src/lib/env';
 import { splitSqliteStatements } from './splitSqliteStatements';
 import {
+  ensureArticlesServiceColumns,
   ensureArticlesYearColumn,
   ensurePostgresArticlesYear,
   isD1MigrateLabel,
@@ -21,6 +22,7 @@ import {
   sleep,
   wrapSqliteDbWithD1Retry,
 } from './backfillArticlesYear';
+import { stripPgTrgmStatements } from './stripPgTrgmStatements';
 import {
   normalizeAssetHref,
   splitAuthorsWithRoles,
@@ -33,6 +35,11 @@ import {
   defaultRubricSlug,
 } from '../src/lib/contentFallbacks';
 import { getConfiguredMarkdownRoots } from '../src/lib/db/markdown';
+import {
+  buildSearchMeta,
+  publicationCalendarFromDate,
+  readingMinutesFromPlainText,
+} from '../src/lib/articleServiceFields';
 import { resolvePublishedAt } from '../src/lib/publicationDate';
 import { toSlug } from '../src/lib/translit';
 
@@ -220,10 +227,25 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** UTC calendar year from an ISO timestamp (archive denormalized column). */
-function publicationYearFromIso(iso: string): number {
-  const year = new Date(iso).getUTCFullYear();
-  return Number.isFinite(year) ? year : 0;
+function articleServiceFields(article: {
+  publishedAt: string;
+  plainText: string;
+  genre: string;
+  rubric: { name: string };
+  authors: Array<{ name: string }>;
+  tags: Array<{ name: string }>;
+}) {
+  const cal = publicationCalendarFromDate(article.publishedAt);
+  return {
+    ...cal,
+    readingMinutes: readingMinutesFromPlainText(article.plainText),
+    searchMeta: buildSearchMeta({
+      rubricName: article.rubric.name,
+      genre: article.genre,
+      authorNames: article.authors.map((a) => a.name),
+      tagNames: article.tags.map((t) => t.name),
+    }),
+  };
 }
 
 function isSqliteConstraintError(error: unknown): boolean {
@@ -304,10 +326,10 @@ async function upsertArticleWithLinks(
       sql: `
         INSERT INTO articles (
           id, language, slug, source, title, subtitle, content_html, plain_text,
-          published_at, updated_at, year, rubric_id, genre,
-          cover_image, cover_caption, featured
+          published_at, updated_at, year, month, ym, reading_minutes, search_meta,
+          rubric_id, genre, cover_image, cover_caption, featured
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(language, slug) DO UPDATE SET
           source = excluded.source,
           title = excluded.title,
@@ -317,30 +339,41 @@ async function upsertArticleWithLinks(
           published_at = excluded.published_at,
           updated_at = excluded.updated_at,
           year = excluded.year,
+          month = excluded.month,
+          ym = excluded.ym,
+          reading_minutes = excluded.reading_minutes,
+          search_meta = excluded.search_meta,
           rubric_id = excluded.rubric_id,
           genre = excluded.genre,
           cover_image = excluded.cover_image,
           cover_caption = excluded.cover_caption,
           featured = excluded.featured
       `,
-      args: [
-        articleId,
-        article.language,
-        article.slug,
-        article.source,
-        article.title,
-        article.subtitle,
-        article.contentHtml,
-        article.plainText,
-        article.publishedAt,
-        article.updatedAt,
-        publicationYearFromIso(article.publishedAt),
-        rubricId,
-        article.genre,
-        article.coverImage,
-        article.coverCaption,
-        article.featured ? 1 : 0,
-      ],
+      args: (() => {
+        const svc = articleServiceFields(article);
+        return [
+          articleId,
+          article.language,
+          article.slug,
+          article.source,
+          article.title,
+          article.subtitle,
+          article.contentHtml,
+          article.plainText,
+          article.publishedAt,
+          article.updatedAt,
+          svc.year,
+          svc.month,
+          svc.ym,
+          svc.readingMinutes,
+          svc.searchMeta,
+          rubricId,
+          article.genre,
+          article.coverImage,
+          article.coverCaption,
+          article.featured ? 1 : 0,
+        ];
+      })(),
     },
     ...buildAuthorLinkStmts(articleId, authorLinks),
     ...buildTagLinkStmts(articleId, tagIds),
@@ -616,12 +649,6 @@ async function loadPostgresSchemaSql(): Promise<string> {
   return POSTGRES_SCHEMA_FALLBACK_SQL;
 }
 
-function stripPgTrgmStatements(sql: string): string {
-  return sql
-    .replace(/CREATE EXTENSION IF NOT EXISTS pg_trgm\s*;/gi, '')
-    .replace(/CREATE INDEX IF NOT EXISTS[\s\S]*?USING gin[\s\S]*?;/gi, '');
-}
-
 async function ensurePostgresSchema(client: {
   query: (sql: string) => Promise<unknown>;
 }): Promise<void> {
@@ -789,7 +816,7 @@ async function rebuildArticlesFts(db: SqliteDb, label: string): Promise<void> {
         afterId === ''
           ? await db.execute({
               sql: `
-                SELECT id, language, title, subtitle, genre, plain_text
+                SELECT id, language, title, subtitle, genre, plain_text, search_meta
                 FROM articles
                 ORDER BY id
                 LIMIT ?
@@ -798,7 +825,7 @@ async function rebuildArticlesFts(db: SqliteDb, label: string): Promise<void> {
             })
           : await db.execute({
               sql: `
-                SELECT id, language, title, subtitle, genre, plain_text
+                SELECT id, language, title, subtitle, genre, plain_text, search_meta
                 FROM articles
                 WHERE id > ?
                 ORDER BY id
@@ -820,7 +847,7 @@ async function rebuildArticlesFts(db: SqliteDb, label: string): Promise<void> {
           String(row.title ?? ''),
           String(row.subtitle ?? ''),
           String(row.genre ?? ''),
-          String(row.plain_text ?? ''),
+          `${String(row.plain_text ?? '')} ${String(row.search_meta ?? '')}`.trim(),
         ],
       }));
 
@@ -854,6 +881,7 @@ async function migrateToSqliteBackend(
 
   await ensureSqliteDictionaryLanguage(db);
   await ensureArticlesYearColumn(db, label, { forMigrateContinuation: true });
+  await ensureArticlesServiceColumns(db, label);
 
   const { uniqueRubrics, uniqueAuthors, uniqueTags } = collectUniqueEntities(articles);
   const dictsStart = performance.now();
@@ -1266,24 +1294,31 @@ async function migrateToSupabase(
     `[Supabase] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
   );
 
-  const articlesPayload = articlesToProcess.map((article, idx) => ({
-    id: resolvedIds[idx],
-    language: article.language,
-    slug: article.slug,
-    source: article.source,
-    title: article.title,
-    subtitle: article.subtitle,
-    content_html: article.contentHtml,
-    plain_text: article.plainText,
-    published_at: article.publishedAt,
-    updated_at: article.updatedAt,
-    year: publicationYearFromIso(article.publishedAt),
-    rubric_id: resolveRubricId(article.rubric),
-    genre: article.genre,
-    cover_image: article.coverImage,
-    cover_caption: article.coverCaption,
-    featured: article.featured,
-  }));
+  const articlesPayload = articlesToProcess.map((article, idx) => {
+    const svc = articleServiceFields(article);
+    return {
+      id: resolvedIds[idx],
+      language: article.language,
+      slug: article.slug,
+      source: article.source,
+      title: article.title,
+      subtitle: article.subtitle,
+      content_html: article.contentHtml,
+      plain_text: article.plainText,
+      published_at: article.publishedAt,
+      updated_at: article.updatedAt,
+      year: svc.year,
+      month: svc.month,
+      ym: svc.ym,
+      reading_minutes: svc.readingMinutes,
+      search_meta: svc.searchMeta,
+      rubric_id: resolveRubricId(article.rubric),
+      genre: article.genre,
+      cover_image: article.coverImage,
+      cover_caption: article.coverCaption,
+      featured: article.featured,
+    };
+  });
 
   const articlesStart = performance.now();
   if (articlesPayload.length > 0) {
@@ -1521,14 +1556,18 @@ async function migrateToPostgres(
           )
         );
 
+        const svc = articleServiceFields(article);
         await client.query(
           `
             INSERT INTO articles (
               id, language, slug, source, title, subtitle, content_html, plain_text,
-              published_at, updated_at, year, rubric_id, genre,
-              cover_image, cover_caption, featured
+              published_at, updated_at, year, month, ym, reading_minutes, search_meta,
+              rubric_id, genre, cover_image, cover_caption, featured
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+              $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+            )
             ON CONFLICT (language, slug) DO UPDATE SET
               source = EXCLUDED.source,
               title = EXCLUDED.title,
@@ -1538,6 +1577,10 @@ async function migrateToPostgres(
               published_at = EXCLUDED.published_at,
               updated_at = EXCLUDED.updated_at,
               year = EXCLUDED.year,
+              month = EXCLUDED.month,
+              ym = EXCLUDED.ym,
+              reading_minutes = EXCLUDED.reading_minutes,
+              search_meta = EXCLUDED.search_meta,
               rubric_id = EXCLUDED.rubric_id,
               genre = EXCLUDED.genre,
               cover_image = EXCLUDED.cover_image,
@@ -1555,7 +1598,11 @@ async function migrateToPostgres(
             article.plainText,
             article.publishedAt,
             article.updatedAt,
-            publicationYearFromIso(article.publishedAt),
+            svc.year,
+            svc.month,
+            svc.ym,
+            svc.readingMinutes,
+            svc.searchMeta,
             rubricId,
             article.genre,
             article.coverImage,

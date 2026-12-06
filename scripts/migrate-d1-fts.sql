@@ -9,6 +9,9 @@
 -- on large `plain_text` backfills. After applying this file, run:
 --   PUBLIC_DATA_SOURCE=d1 npm run migrate
 -- (or migrate:skip). The migrate script backfills articles_fts in small batches.
+--
+-- Triggers append search_meta into the FTS plain_text field (authors/tags/rubric).
+-- Ensure search_meta exists first: scripts/migrate-articles-service-fields.sql
 -- =============================================================================
 
 CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
@@ -27,7 +30,14 @@ DROP TRIGGER IF EXISTS articles_fts_au;
 
 CREATE TRIGGER articles_fts_ai AFTER INSERT ON articles BEGIN
   INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
-  VALUES (new.id, new.language, new.title, new.subtitle, new.genre, new.plain_text);
+  VALUES (
+    new.id,
+    new.language,
+    new.title,
+    new.subtitle,
+    new.genre,
+    new.plain_text || ' ' || COALESCE(new.search_meta, '')
+  );
 END;
 
 CREATE TRIGGER articles_fts_ad AFTER DELETE ON articles BEGIN
@@ -37,5 +47,12 @@ END;
 CREATE TRIGGER articles_fts_au AFTER UPDATE ON articles BEGIN
   DELETE FROM articles_fts WHERE article_id = old.id;
   INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
-  VALUES (new.id, new.language, new.title, new.subtitle, new.genre, new.plain_text);
+  VALUES (
+    new.id,
+    new.language,
+    new.title,
+    new.subtitle,
+    new.genre,
+    new.plain_text || ' ' || COALESCE(new.search_meta, '')
+  );
 END;
