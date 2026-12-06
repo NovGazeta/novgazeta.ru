@@ -83,7 +83,8 @@ const shareUrl = absoluteUrl(articleHref(article));
 const enhanced = enhanceArticleHtml(
   stripDuplicateLeadContent(article.contentHtml, article.title, article.subtitle)
 );
-const readingLabel = formatReadingTime(locale, enhanced.readingMinutes);
+const readingMinutes = article.readingMinutes ?? enhanced.readingMinutes;
+const readingLabel = formatReadingTime(locale, readingMinutes);
 const showToc = shouldShowToc(enhanced.headings);
 ---
 
@@ -136,7 +137,7 @@ const showToc = shouldShowToc(enhanced.headings);
           <span
             class="article-view__reading"
             data-i18n-plural="reading.minutes"
-            data-count={enhanced.readingMinutes}
+            data-count={readingMinutes}
           >
             {readingLabel}
           </span>

@@ -35,17 +35,14 @@ interface MockDbState {
   article_tags: Array<{ article_id: string; tag_id: string }>;
 }
 
-function matchesLike(text: string, pattern: string): boolean {
-  // Patterns are `%escapedNeedle%` with `\%` / `\_` / `\\` from escapeLikePattern.
-  const unwrapped = pattern.replace(/^%/, '').replace(/%$/, '');
-  const literal = unwrapped.replace(/\\%/g, '%').replace(/\\_/g, '_').replace(/\\\\/g, '\\');
-  return text.toLowerCase().includes(literal.toLowerCase());
-}
-
 function createMockPool(state: MockDbState) {
-  const articleMatches = (articleId: string, patterns: string[]): boolean => {
+  /** Approximate websearch_to_tsquery: any letter/digit token must appear in haystack. */
+  const articleMatchesQuery = (articleId: string, query: string): boolean => {
     const article = state.articles.find((a) => a.id === articleId);
     if (!article) return false;
+
+    const tokens = (query.match(/[\p{L}\p{N}]+/gu) ?? []).map((t) => t.toLowerCase());
+    if (tokens.length === 0) return false;
 
     const rubric = state.rubrics.find((r) => r.id === article.rubric_id);
     const authors = state.article_authors
@@ -57,7 +54,7 @@ function createMockPool(state: MockDbState) {
       .map((l) => state.tags.find((t) => t.id === l.tag_id))
       .filter(Boolean);
 
-    const haystacks = [
+    const haystack = [
       article.title,
       article.subtitle,
       article.genre,
@@ -65,9 +62,11 @@ function createMockPool(state: MockDbState) {
       rubric?.name ?? '',
       ...authors.map((au) => au!.name),
       ...tags.map((t) => t!.name),
-    ];
+    ]
+      .join(' ')
+      .toLowerCase();
 
-    return patterns.some((pattern) => haystacks.some((h) => matchesLike(h, pattern)));
+    return tokens.some((token) => haystack.includes(token));
   };
 
   const toRow = (article: MockDbState['articles'][number]) => {
@@ -117,16 +116,23 @@ function createMockPool(state: MockDbState) {
 
   return {
     query: async (sql: string, params: unknown[] = []) => {
-      const isSearch = /ILIKE/i.test(sql);
+      const isSearch = /websearch_to_tsquery|search_vector/i.test(sql);
       const isCount = /COUNT\(\*\)/i.test(sql);
 
       if (isSearch) {
         const limitIdx = params.findIndex((p) => typeof p === 'number');
-        const patterns = (limitIdx === -1 ? params : params.slice(0, limitIdx)).filter(
+        const stringParams = (limitIdx === -1 ? params : params.slice(0, limitIdx)).filter(
           (p): p is string => typeof p === 'string'
         );
+        // Args are [language?, query]
+        const query = stringParams[stringParams.length - 1] ?? '';
+        const language =
+          stringParams.length > 1 ? stringParams[0] : undefined;
 
-        let matched = state.articles.filter((a) => articleMatches(a.id, patterns));
+        let matched = state.articles.filter(
+          (a) =>
+            (!language || a.language === language) && articleMatchesQuery(a.id, query)
+        );
         matched = [...matched].sort((a, b) => b.published_at.localeCompare(a.published_at));
 
         if (isCount) {

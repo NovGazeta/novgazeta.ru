@@ -64,6 +64,10 @@ interface SupabaseArticleRow {
   plain_text: string | null;
   published_at: string;
   updated_at: string | null;
+  year?: number | null;
+  month?: number | null;
+  ym?: number | null;
+  reading_minutes?: number | null;
   genre: string | null;
   source: string | null;
   cover_image: string | null;
@@ -155,6 +159,13 @@ export class SupabaseProvider implements DataProvider {
       rawText: row.plain_text || undefined,
       publishedAt: new Date(row.published_at),
       updatedAt: row.updated_at ? new Date(row.updated_at) : undefined,
+      year: row.year != null && Number(row.year) > 0 ? Number(row.year) : undefined,
+      month: row.month != null && Number(row.month) > 0 ? Number(row.month) : undefined,
+      ym: row.ym != null && Number(row.ym) > 0 ? Number(row.ym) : undefined,
+      readingMinutes:
+        row.reading_minutes != null && Number(row.reading_minutes) > 0
+          ? Number(row.reading_minutes)
+          : undefined,
       rubric,
       genre: row.genre || '',
       source: row.source || undefined,
@@ -181,6 +192,10 @@ export class SupabaseProvider implements DataProvider {
       ...(includeBody ? ['content_html', 'plain_text'] : []),
       'published_at',
       'updated_at',
+      'year',
+      'month',
+      'ym',
+      'reading_minutes',
       'genre',
       'source',
       'cover_image',
@@ -269,7 +284,7 @@ export class SupabaseProvider implements DataProvider {
 
     let listQuery = this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(false))
       .order('published_at', { ascending: false })
       .range(from, to);
     if (language) listQuery = listQuery.eq('language', language);
@@ -443,7 +458,7 @@ export class SupabaseProvider implements DataProvider {
 
     let artQuery = this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(false))
       .in('id', articleIds)
       .order('published_at', { ascending: false });
     if (language) artQuery = artQuery.eq('language', language);
@@ -514,7 +529,7 @@ export class SupabaseProvider implements DataProvider {
 
     let artQuery = this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(false))
       .in('id', linkedIds)
       .order('published_at', { ascending: false })
       .range(from, to);
@@ -635,7 +650,7 @@ export class SupabaseProvider implements DataProvider {
 
     let artQuery = this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(false))
       .eq('rubric_id', rubricData.id)
       .order('published_at', { ascending: false })
       .range(from, to);
@@ -706,7 +721,7 @@ export class SupabaseProvider implements DataProvider {
 
     let artQuery = this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(false))
       .in('id', articleIds)
       .order('published_at', { ascending: false })
       .range(from, to);
@@ -820,7 +835,7 @@ export class SupabaseProvider implements DataProvider {
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let listQuery = this.supabase.from('articles').select(this.articleSelect());
+    let listQuery = this.supabase.from('articles').select(this.articleSelect(false));
     if (usePublishedAt) {
       listQuery = listQuery.gte('published_at', startIso).lt('published_at', endIso);
     } else {
@@ -857,9 +872,10 @@ export class SupabaseProvider implements DataProvider {
     const { ids } = await this.searchArticleHits(q, language, null, 0);
     if (ids.length === 0) return [];
 
+    const includeBody = options?.includeBody === true;
     const { data, error } = await this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(includeBody))
       .in('id', ids);
     if (error) throw toSupabaseError(error);
 
@@ -926,9 +942,10 @@ export class SupabaseProvider implements DataProvider {
       };
     }
 
+    const includeBody = options?.includeBody === true;
     const { data, error } = await this.supabase
       .from('articles')
-      .select(this.articleSelect())
+      .select(this.articleSelect(includeBody))
       .in('id', ids);
     if (error) throw toSupabaseError(error);
 

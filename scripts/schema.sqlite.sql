@@ -38,8 +38,12 @@ CREATE TABLE IF NOT EXISTS articles (
   plain_text TEXT NOT NULL DEFAULT '',
   published_at TEXT NOT NULL,
   updated_at TEXT,
-  -- UTC calendar year of published_at (archive listings)
+  -- Denormalized from published_at (UTC) — set at migrate/upsert.
   year INTEGER NOT NULL DEFAULT 0,
+  month INTEGER NOT NULL DEFAULT 0,
+  ym INTEGER NOT NULL DEFAULT 0,
+  reading_minutes INTEGER NOT NULL DEFAULT 0,
+  search_meta TEXT NOT NULL DEFAULT '',
   rubric_id TEXT NOT NULL REFERENCES rubrics(id) ON DELETE RESTRICT,
   genre TEXT NOT NULL DEFAULT '',
   cover_image TEXT,
@@ -64,6 +68,8 @@ CREATE TABLE IF NOT EXISTS article_tags (
 CREATE INDEX IF NOT EXISTS idx_articles_published_at ON articles(published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_articles_year ON articles(year DESC);
 CREATE INDEX IF NOT EXISTS idx_articles_language_year ON articles(language, year DESC);
+CREATE INDEX IF NOT EXISTS idx_articles_language_ym ON articles(language, ym DESC);
+CREATE INDEX IF NOT EXISTS idx_articles_language_year_month ON articles(language, year DESC, month DESC);
 CREATE INDEX IF NOT EXISTS idx_articles_rubric_id ON articles(rubric_id);
 CREATE INDEX IF NOT EXISTS idx_article_authors_author_id ON article_authors(author_id);
 CREATE INDEX IF NOT EXISTS idx_article_tags_tag_id ON article_tags(tag_id);
@@ -84,7 +90,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
 
 CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN
   INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
-  VALUES (new.id, new.language, new.title, new.subtitle, new.genre, new.plain_text);
+  VALUES (
+    new.id,
+    new.language,
+    new.title,
+    new.subtitle,
+    new.genre,
+    new.plain_text || ' ' || COALESCE(new.search_meta, '')
+  );
 END;
 
 CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN
@@ -94,5 +107,12 @@ END;
 CREATE TRIGGER IF NOT EXISTS articles_fts_au AFTER UPDATE ON articles BEGIN
   DELETE FROM articles_fts WHERE article_id = old.id;
   INSERT INTO articles_fts(article_id, language, title, subtitle, genre, plain_text)
-  VALUES (new.id, new.language, new.title, new.subtitle, new.genre, new.plain_text);
+  VALUES (
+    new.id,
+    new.language,
+    new.title,
+    new.subtitle,
+    new.genre,
+    new.plain_text || ' ' || COALESCE(new.search_meta, '')
+  );
 END;
