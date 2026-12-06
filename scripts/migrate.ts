@@ -895,7 +895,11 @@ async function migrateToSqliteBackend(
   const d1 = isD1MigrateLabel(label);
   // D1: one upsert+RETURNING per row (no prior SELECT), paced batches under the 10s window.
   const dictBatchSize = d1 ? 20 : 100;
-  const dictBatchDelayMs = d1 ? 500 : 0;
+  const dictBatchDelayMs = d1 ? 1200 : 0;
+  /** Cool down after tags/dicts before article batches (D1 overload window). */
+  const d1DictToArticlesPauseMs = d1 ? 5000 : 0;
+  const d1ArticlePaceEvery = 15;
+  const d1ArticlePaceDelayMs = 1000;
 
   async function upsertDictionaryPage<T extends ParsedEntity>(
     kind: string,
@@ -1002,6 +1006,13 @@ async function migrateToSqliteBackend(
     `[${label}] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
   );
 
+  if (d1DictToArticlesPauseMs > 0) {
+    console.log(
+      `[${label}] Пауза ${d1DictToArticlesPauseMs}ms после тегов/справочников перед статьями (D1 cooldown)`
+    );
+    await sleep(d1DictToArticlesPauseMs);
+  }
+
   const articlesStart = performance.now();
   const totalArticles = articles.length;
   const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0, errors: 0 };
@@ -1073,8 +1084,8 @@ async function migrateToSqliteBackend(
     }
 
     // Keep D1 under the 10s resource window across thousands of article batches.
-    if (d1 && current % 25 === 0) {
-      await sleep(400);
+    if (d1 && current % d1ArticlePaceEvery === 0) {
+      await sleep(d1ArticlePaceDelayMs);
     }
   }
   console.log(
