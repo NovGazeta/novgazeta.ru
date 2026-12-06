@@ -9,7 +9,7 @@
  */
 
 import { LOCALIZED_STATIC_PAGES, sharedSiteConfig } from '@/config/shared';
-import { localeBundles, localeCodes } from '@/config/presets/bilingual';
+import { localeBundles, localeCodes } from '@/config/presets/ru';
 import type {
   LocaleConfig,
   LocaleDefinition,

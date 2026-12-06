@@ -1,0 +1,64 @@
+---
+import { getDbDegradedMessage, isDbDegraded } from '@/lib/dbHealth';
+import { getDefaultLocale, getLocaleConfig, type LocaleCode } from '@/lib/i18n';
+
+interface Props {
+  locale?: LocaleCode;
+}
+
+const { locale: localeProp } = Astro.props;
+const locale = localeProp ?? getDefaultLocale();
+const ui = getLocaleConfig(locale).ui;
+const show = isDbDegraded();
+// Raw D1/SQL text is for local debugging only — visitors see the i18n copy.
+const detail = import.meta.env.DEV ? getDbDegradedMessage() : '';
+---
+
+{
+  show && (
+    <div class="db-status-banner" role="status">
+      <div class="container db-status-banner__inner">
+        <span class="db-status-banner__label" data-i18n="db.degraded.label">
+          {ui['db.degraded.label']}
+        </span>
+        <span class="db-status-banner__text" data-i18n="db.degraded.body">
+          {ui['db.degraded.body']}
+        </span>
+        {detail ? <span class="db-status-banner__detail">{detail}</span> : null}
+      </div>
+    </div>
+  )
+}
+
+<style>
+  .db-status-banner {
+    background: color-mix(in srgb, var(--accent) 14%, var(--bg-page));
+    border-bottom: 1px solid var(--border);
+    color: var(--text-primary);
+  }
+
+  .db-status-banner__inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.45rem 0.75rem;
+    padding: 0.55rem 0;
+    font-family: var(--font-sans);
+    font-size: 0.88rem;
+    line-height: 1.4;
+  }
+
+  .db-status-banner__label {
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .db-status-banner__detail {
+    flex-basis: 100%;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    word-break: break-word;
+  }
+</style>

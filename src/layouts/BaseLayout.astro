@@ -33,6 +33,7 @@ import '@fontsource/playfair-display/cyrillic-900.css';
 import '@fontsource/playfair-display/latin-900.css';
 import BackToTop from '@/components/BackToTop.astro';
 import BreakingBanner from '@/components/BreakingBanner.astro';
+import DbStatusBanner from '@/components/DbStatusBanner.astro';
 import Header from '@/components/Header.astro';
 import Footer from '@/components/Footer.astro';
 import RouteTransitionLoader from '@/components/RouteTransitionLoader.astro';
@@ -149,6 +150,8 @@ const agentSearchEndpoint = agentSearchEndpointTemplate(getSiteUrl());
       {localeCfg.ui['skip.toContent']}
     </a>
     <BreakingBanner />
+    {/* After BreakingBanner so a DB miss there is already flagged for this request. */}
+    <DbStatusBanner locale={locale} />
     <Header locale={locale} />
     <main id="main-content" class="container" style="min-height: 60vh;" tabindex="-1">
       <slot />

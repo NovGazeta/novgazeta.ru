@@ -21,6 +21,7 @@ import { defaultAuthorName, defaultRubricName, defaultRubricSlug } from '@/lib/c
 import { readEnv } from '@/lib/env';
 import { normalizeAssetHref, splitAuthorsWithRoles, splitDelimitedField } from '@/lib/frontmatter';
 import { deriveBreaking } from '@/lib/breaking';
+import { resolvePublishedAt } from '@/lib/publicationDate';
 import { sanitizeArticleHtml } from '@/lib/sanitizeHtml';
 import { toSlug } from '@/lib/translit';
 
@@ -234,7 +235,7 @@ export class MarkdownProvider implements DataProvider {
       const tags = parseTags(data.tags, language);
       const contentHtml = sanitizeArticleHtml(await marked.parse(content));
       const rawDate = data.date || data.publishedAt;
-      const publishedAt = rawDate ? new Date(String(rawDate)) : new Date(0);
+      const publishedAt = resolvePublishedAt(slug, rawDate ? String(rawDate) : null);
       const updatedAt = data.updatedAt ? new Date(String(data.updatedAt)) : undefined;
 
       return {

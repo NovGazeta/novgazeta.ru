@@ -26,9 +26,16 @@ export async function getActiveBreakingArticle(now = Date.now()): Promise<Articl
     return entry.article;
   }
 
-  const provider = getDataProvider();
-  const latest = await provider.getLatestArticles(1, 24);
-  const article = pickActiveBreaking(latest.items, now);
-  entry = { expiresAt: now + BREAKING_CACHE_TTL_MS, article };
-  return article;
+  try {
+    const provider = getDataProvider();
+    const latest = await provider.getLatestArticles(1, 24);
+    const article = pickActiveBreaking(latest.items, now);
+    entry = { expiresAt: now + BREAKING_CACHE_TTL_MS, article };
+    return article;
+  } catch (error) {
+    // Resilient provider normally absorbs this; keep banner from crashing SSR.
+    console.error('[breaking] skipped:', error);
+    entry = { expiresAt: now + BREAKING_CACHE_TTL_MS, article: null };
+    return null;
+  }
 }
