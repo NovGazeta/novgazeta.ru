@@ -80,6 +80,8 @@ create table if not exists public.articles (
   cover_image text,
   cover_caption text,
   featured boolean not null default false,
+  -- false = published, true = draft (hidden from public queries / RLS).
+  draft boolean not null default false,
   unique (language, slug)
 );
 
@@ -109,6 +111,7 @@ alter table public.articles add column if not exists month integer not null defa
 alter table public.articles add column if not exists ym integer not null default 0;
 alter table public.articles add column if not exists reading_minutes integer not null default 0;
 alter table public.articles add column if not exists search_meta text not null default '';
+alter table public.articles add column if not exists draft boolean not null default false;
 
 update public.articles
 set
@@ -288,6 +291,7 @@ as $$
       count(aa.article_id)::bigint as article_count
     from public.authors a
     inner join public.article_authors aa on aa.author_id = a.id
+    inner join public.articles art on art.id = aa.article_id and art.draft = false
     group by a.id, a.language, a.slug, a.name, a.role, a.bio, a.avatar
   ),
   ranked as (
@@ -351,6 +355,7 @@ as $$
     from public.articles a
     cross join q
     where q.tsq::text <> ''
+      and a.draft = false
       and a.search_vector @@ q.tsq
       and (p_language is null or a.language = p_language)
 
@@ -365,6 +370,7 @@ as $$
     cross join q
     inner join public.articles a on a.rubric_id = r.id
     where q.tsq::text <> ''
+      and a.draft = false
       and to_tsvector('simple', coalesce(r.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
 
@@ -379,6 +385,7 @@ as $$
     inner join public.article_authors aa on aa.author_id = au.id
     inner join public.articles a on a.id = aa.article_id
     where q.tsq::text <> ''
+      and a.draft = false
       and to_tsvector('simple', coalesce(au.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
 
@@ -393,6 +400,7 @@ as $$
     inner join public.article_tags atg on atg.tag_id = t.id
     inner join public.articles a on a.id = atg.article_id
     where q.tsq::text <> ''
+      and a.draft = false
       and to_tsvector('simple', coalesce(t.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
   ),
@@ -453,7 +461,8 @@ as $$
         else extract(year from a.published_at at time zone 'UTC')::int
       end as pub_year
     from public.articles a
-    where p_language is null or a.language = p_language
+    where a.draft = false
+      and (p_language is null or a.language = p_language)
   ) as t
   where pub_year > 0
   group by pub_year
@@ -515,21 +524,31 @@ create policy articles_select_public
   on public.articles
   for select
   to anon, authenticated
-  using (true);
+  using (draft = false);
 
 drop policy if exists article_authors_select_public on public.article_authors;
 create policy article_authors_select_public
   on public.article_authors
   for select
   to anon, authenticated
-  using (true);
+  using (
+    exists (
+      select 1 from public.articles a
+      where a.id = article_id and a.draft = false
+    )
+  );
 
 drop policy if exists article_tags_select_public on public.article_tags;
 create policy article_tags_select_public
   on public.article_tags
   for select
   to anon, authenticated
-  using (true);
+  using (
+    exists (
+      select 1 from public.articles a
+      where a.id = article_id and a.draft = false
+    )
+  );
 
 -- ---------------------------------------------------------------------------
 -- Reload PostgREST schema cache (RPCs / columns visible immediately)

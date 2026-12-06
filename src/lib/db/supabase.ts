@@ -213,6 +213,15 @@ export class SupabaseProvider implements DataProvider {
     return `\n      ${cols.join(',\n      ')}\n    `;
   }
 
+  /** Public site queries: exclude editorial drafts. */
+  private articlesQuery(includeBody = true) {
+    return this.supabase.from('articles').select(this.articleSelect(includeBody)).eq('draft', false);
+  }
+
+  private articlesCountQuery() {
+    return this.supabase.from('articles').select('*', { count: 'exact', head: true }).eq('draft', false);
+  }
+
   /**
    * Postgres FTS via RPC `search_articles` (tsvector + websearch_to_tsquery).
    * Returns ranked ids; `total` is the full hit count (`count(*) over ()` before LIMIT).
@@ -271,7 +280,7 @@ export class SupabaseProvider implements DataProvider {
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
 
-    let countQuery = this.supabase.from('articles').select('*', { count: 'exact', head: true });
+    let countQuery = this.articlesCountQuery();
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countError } = await countQuery;
     if (countError) throw toSupabaseError(countError);
@@ -282,9 +291,7 @@ export class SupabaseProvider implements DataProvider {
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let listQuery = this.supabase
-      .from('articles')
-      .select(this.articleSelect(false))
+    let listQuery = this.articlesQuery(false)
       .order('published_at', { ascending: false })
       .range(from, to);
     if (language) listQuery = listQuery.eq('language', language);
@@ -303,7 +310,7 @@ export class SupabaseProvider implements DataProvider {
 
   async getArticleBySlug(slug: string, language?: string): Promise<Article | null> {
     const cleanSlug = slug.replace(/^\/+|\/+$/g, '');
-    let query = this.supabase.from('articles').select(this.articleSelect()).eq('slug', cleanSlug);
+    let query = this.articlesQuery().eq('slug', cleanSlug);
     if (language) {
       query = query.eq('language', language);
     }
@@ -316,7 +323,10 @@ export class SupabaseProvider implements DataProvider {
   private async loadAuthorsWithCount(language?: string): Promise<AuthorWithCount[]> {
     let query = this.supabase
       .from('authors')
-      .select('id, language, slug, name, role, bio, avatar, article_authors(article_id)')
+      .select(
+        'id, language, slug, name, role, bio, avatar, article_authors(article_id, articles!inner(id))'
+      )
+      .eq('article_authors.articles.draft', false)
       .order('name', { ascending: true });
     if (language) {
       query = query.eq('language', language);
@@ -456,9 +466,7 @@ export class SupabaseProvider implements DataProvider {
     const articleIds = (links ?? []).map((l) => l.article_id);
     if (!articleIds.length) return null;
 
-    let artQuery = this.supabase
-      .from('articles')
-      .select(this.articleSelect(false))
+    let artQuery = this.articlesQuery(false)
       .in('id', articleIds)
       .order('published_at', { ascending: false });
     if (language) artQuery = artQuery.eq('language', language);
@@ -509,10 +517,7 @@ export class SupabaseProvider implements DataProvider {
     const linkedIds = (links ?? []).map((l) => l.article_id);
     if (!linkedIds.length) return null;
 
-    let countQuery = this.supabase
-      .from('articles')
-      .select('id', { count: 'exact', head: true })
-      .in('id', linkedIds);
+    let countQuery = this.articlesCountQuery().in('id', linkedIds);
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countErr } = await countQuery;
     if (countErr) throw toSupabaseError(countErr);
@@ -527,9 +532,7 @@ export class SupabaseProvider implements DataProvider {
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let artQuery = this.supabase
-      .from('articles')
-      .select(this.articleSelect(false))
+    let artQuery = this.articlesQuery(false)
       .in('id', linkedIds)
       .order('published_at', { ascending: false })
       .range(from, to);
@@ -556,7 +559,10 @@ export class SupabaseProvider implements DataProvider {
   }
 
   async getRubricsWithCount(language?: string): Promise<RubricWithCount[]> {
-    let query = this.supabase.from('rubrics').select('slug, name, language, articles(id)');
+    let query = this.supabase
+      .from('rubrics')
+      .select('slug, name, language, articles!inner(id)')
+      .eq('articles.draft', false);
     if (language) {
       query = query.eq('language', language);
     }
@@ -582,7 +588,10 @@ export class SupabaseProvider implements DataProvider {
   }
 
   async getTagsWithCount(language?: string): Promise<TagWithCount[]> {
-    let query = this.supabase.from('tags').select('slug, name, language, article_tags(article_id)');
+    let query = this.supabase
+      .from('tags')
+      .select('slug, name, language, article_tags(article_id, articles!inner(id))')
+      .eq('article_tags.articles.draft', false);
     if (language) {
       query = query.eq('language', language);
     }
@@ -632,10 +641,7 @@ export class SupabaseProvider implements DataProvider {
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
 
-    let countQuery = this.supabase
-      .from('articles')
-      .select('*', { count: 'exact', head: true })
-      .eq('rubric_id', rubricData.id);
+    let countQuery = this.articlesCountQuery().eq('rubric_id', rubricData.id);
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countErr } = await countQuery;
     if (countErr) throw toSupabaseError(countErr);
@@ -648,9 +654,7 @@ export class SupabaseProvider implements DataProvider {
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let artQuery = this.supabase
-      .from('articles')
-      .select(this.articleSelect(false))
+    let artQuery = this.articlesQuery(false)
       .eq('rubric_id', rubricData.id)
       .order('published_at', { ascending: false })
       .range(from, to);
@@ -701,10 +705,7 @@ export class SupabaseProvider implements DataProvider {
     const articleIds = (links ?? []).map((l) => l.article_id);
     if (!articleIds.length) return null;
 
-    let countQuery = this.supabase
-      .from('articles')
-      .select('*', { count: 'exact', head: true })
-      .in('id', articleIds);
+    let countQuery = this.articlesCountQuery().in('id', articleIds);
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countErr } = await countQuery;
     if (countErr) throw toSupabaseError(countErr);
@@ -719,9 +720,7 @@ export class SupabaseProvider implements DataProvider {
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let artQuery = this.supabase
-      .from('articles')
-      .select(this.articleSelect(false))
+    let artQuery = this.articlesQuery(false)
       .in('id', articleIds)
       .order('published_at', { ascending: false })
       .range(from, to);
@@ -771,6 +770,7 @@ export class SupabaseProvider implements DataProvider {
       let query = this.supabase
         .from('articles')
         .select('published_at')
+        .eq('draft', false)
         .order('published_at', { ascending: false })
         .range(from, from + pageSize - 1);
       if (language) query = query.eq('language', language);
@@ -799,10 +799,7 @@ export class SupabaseProvider implements DataProvider {
     const safePageSize = Math.max(1, pageSize);
     const requestedPage = Math.max(1, page);
 
-    let countQuery = this.supabase
-      .from('articles')
-      .select('*', { count: 'exact', head: true })
-      .eq('year', year);
+    let countQuery = this.articlesCountQuery().eq('year', year);
     if (language) countQuery = countQuery.eq('language', language);
     const { count, error: countErr } = await countQuery;
 
@@ -819,9 +816,7 @@ export class SupabaseProvider implements DataProvider {
 
     let total = count ?? 0;
     if (usePublishedAt) {
-      let fallbackCount = this.supabase
-        .from('articles')
-        .select('*', { count: 'exact', head: true })
+      let fallbackCount = this.articlesCountQuery()
         .gte('published_at', startIso)
         .lt('published_at', endIso);
       if (language) fallbackCount = fallbackCount.eq('language', language);
@@ -835,7 +830,7 @@ export class SupabaseProvider implements DataProvider {
     const from = (safePage - 1) * safePageSize;
     const to = from + safePageSize - 1;
 
-    let listQuery = this.supabase.from('articles').select(this.articleSelect(false));
+    let listQuery = this.articlesQuery(false);
     if (usePublishedAt) {
       listQuery = listQuery.gte('published_at', startIso).lt('published_at', endIso);
     } else {
@@ -873,10 +868,7 @@ export class SupabaseProvider implements DataProvider {
     if (ids.length === 0) return [];
 
     const includeBody = options?.includeBody === true;
-    const { data, error } = await this.supabase
-      .from('articles')
-      .select(this.articleSelect(includeBody))
-      .in('id', ids);
+    const { data, error } = await this.articlesQuery(includeBody).in('id', ids);
     if (error) throw toSupabaseError(error);
 
     const byId = new Map(
@@ -943,10 +935,7 @@ export class SupabaseProvider implements DataProvider {
     }
 
     const includeBody = options?.includeBody === true;
-    const { data, error } = await this.supabase
-      .from('articles')
-      .select(this.articleSelect(includeBody))
-      .in('id', ids);
+    const { data, error } = await this.articlesQuery(includeBody).in('id', ids);
     if (error) throw toSupabaseError(error);
 
     const byId = new Map(
@@ -972,10 +961,7 @@ export class SupabaseProvider implements DataProvider {
     options?: FeedQueryOptions
   ): Promise<Article[]> {
     const includeBody = options?.includeBody !== false;
-    let query = this.supabase
-      .from('articles')
-      .select(this.articleSelect(includeBody))
-      .order('published_at', { ascending: false });
+    let query = this.articlesQuery(includeBody).order('published_at', { ascending: false });
     if (language) query = query.eq('language', language);
     if (typeof options?.limit === 'number' && options.limit > 0) {
       query = query.limit(Math.floor(options.limit));

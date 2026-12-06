@@ -20,6 +20,7 @@ alter table public.articles add column if not exists month integer not null defa
 alter table public.articles add column if not exists ym integer not null default 0;
 alter table public.articles add column if not exists reading_minutes integer not null default 0;
 alter table public.articles add column if not exists search_meta text not null default '';
+alter table public.articles add column if not exists draft boolean not null default false;
 
 update public.articles
 set
@@ -221,6 +222,7 @@ as $$
     from public.articles a
     cross join q
     where q.tsq::text <> ''
+      and a.draft = false
       and a.search_vector @@ q.tsq
       and (p_language is null or a.language = p_language)
 
@@ -234,6 +236,7 @@ as $$
     cross join q
     inner join public.articles a on a.rubric_id = r.id
     where q.tsq::text <> ''
+      and a.draft = false
       and to_tsvector('simple', coalesce(r.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
 
@@ -248,6 +251,7 @@ as $$
     inner join public.article_authors aa on aa.author_id = au.id
     inner join public.articles a on a.id = aa.article_id
     where q.tsq::text <> ''
+      and a.draft = false
       and to_tsvector('simple', coalesce(au.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
 
@@ -262,6 +266,7 @@ as $$
     inner join public.article_tags atg on atg.tag_id = t.id
     inner join public.articles a on a.id = atg.article_id
     where q.tsq::text <> ''
+      and a.draft = false
       and to_tsvector('simple', coalesce(t.name, '')) @@ q.tsq
       and (p_language is null or a.language = p_language)
   ),
@@ -314,7 +319,8 @@ as $$
         else extract(year from a.published_at at time zone 'UTC')::int
       end as pub_year
     from public.articles a
-    where p_language is null or a.language = p_language
+    where a.draft = false
+      and (p_language is null or a.language = p_language)
   ) as t
   where pub_year > 0
   group by pub_year

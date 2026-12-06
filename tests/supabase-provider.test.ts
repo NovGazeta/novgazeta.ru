@@ -78,6 +78,7 @@ interface MockDbState {
     cover_image: string | null;
     cover_caption: string | null;
     featured: boolean | null;
+    draft: boolean;
   }>;
   article_authors: Array<{ article_id: string; author_id: string; position: number }>;
   article_tags: Array<{ article_id: string; tag_id: string }>;
@@ -246,8 +247,74 @@ function createMockSupabaseClient(state: MockDbState): SupabaseClient {
     }
   }
 
+  async function searchArticlesRpc(args: {
+    p_query?: string;
+    p_language?: string | null;
+    p_limit?: number | null;
+    p_offset?: number | null;
+  }) {
+    const q = String(args.p_query ?? '')
+      .trim()
+      .toLowerCase();
+    if (!q) return { data: [], error: null };
+
+    const tokens = q.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const haystackFor = (art: MockDbState['articles'][number]) => {
+      const rubric = state.rubrics.find((r) => r.id === art.rubric_id);
+      const authors = state.article_authors
+        .filter((l) => l.article_id === art.id)
+        .map((l) => state.authors.find((au) => au.id === l.author_id))
+        .filter(Boolean)
+        .map((au) => `${au!.name} ${au!.role ?? ''}`)
+        .join(' ');
+      const tags = state.article_tags
+        .filter((l) => l.article_id === art.id)
+        .map((l) => state.tags.find((t) => t.id === l.tag_id)?.name ?? '')
+        .join(' ');
+      return [
+        art.title,
+        art.subtitle,
+        art.genre,
+        art.plain_text,
+        rubric?.name,
+        authors,
+        tags,
+      ]
+        .join(' ')
+        .toLowerCase();
+    };
+
+    let hits = state.articles.filter((art) => {
+      if (art.draft) return false;
+      if (args.p_language && art.language !== args.p_language) return false;
+      const hay = haystackFor(art);
+      // OR tokens: mirrors loose FTS / legacy ilike behavior for punctuation-heavy queries.
+      return tokens.length > 0 ? tokens.some((tok) => hay.includes(tok)) : hay.includes(q);
+    });
+    hits.sort((a, b) => b.published_at.localeCompare(a.published_at));
+    const total = hits.length;
+    const offset = Math.max(0, Number(args.p_offset ?? 0));
+    const limit = args.p_limit == null ? hits.length : Math.max(0, Number(args.p_limit));
+    hits = hits.slice(offset, offset + limit);
+    return {
+      data: hits.map((art) => ({
+        id: art.id,
+        rank: 1,
+        published_at: art.published_at,
+        total_count: total,
+      })),
+      error: null,
+    };
+  }
+
   return {
     from: (table: string) => new MockQueryBuilder(table as keyof MockDbState),
+    rpc: async (fn: string, args: Record<string, unknown>) => {
+      if (fn === 'search_articles') {
+        return searchArticlesRpc(args as Parameters<typeof searchArticlesRpc>[0]);
+      }
+      return { data: null, error: { message: `unknown rpc ${fn}` } };
+    },
   } as unknown as SupabaseClient;
 }
 
@@ -298,6 +365,7 @@ function buildSeedState(): MockDbState {
         cover_image: null,
         cover_caption: null,
         featured: false,
+        draft: false,
       },
       {
         id: 'art2',
@@ -315,6 +383,7 @@ function buildSeedState(): MockDbState {
         cover_image: null,
         cover_caption: null,
         featured: false,
+        draft: false,
       },
       {
         id: 'art3',
@@ -332,6 +401,7 @@ function buildSeedState(): MockDbState {
         cover_image: null,
         cover_caption: null,
         featured: true,
+        draft: false,
       },
     ],
     article_authors: [
