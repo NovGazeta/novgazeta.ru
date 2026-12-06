@@ -401,6 +401,10 @@ export async function ensureArticlesServiceColumns(
       name: 'search_meta',
       ddl: "ALTER TABLE articles ADD COLUMN search_meta TEXT NOT NULL DEFAULT ''",
     },
+    {
+      name: 'draft',
+      ddl: 'ALTER TABLE articles ADD COLUMN draft INTEGER NOT NULL DEFAULT 0',
+    },
   ];
   for (const col of columns) {
     try {
@@ -438,6 +442,9 @@ export async function ensurePostgresArticlesYear(client: {
   );
   await client.query(
     `ALTER TABLE articles ADD COLUMN IF NOT EXISTS search_meta TEXT NOT NULL DEFAULT ''`
+  );
+  await client.query(
+    `ALTER TABLE articles ADD COLUMN IF NOT EXISTS draft BOOLEAN NOT NULL DEFAULT FALSE`
   );
   await client.query(`
     UPDATE articles

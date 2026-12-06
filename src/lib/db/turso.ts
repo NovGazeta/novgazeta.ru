@@ -213,7 +213,7 @@ export class TursoProvider implements DataProvider {
     });
   }
 
-  private baseSelectSql(includeBody = true): string {
+  private baseSelectSql(includeBody = true, extraJoins = ''): string {
     const bodyCols = includeBody
       ? `a.content_html,
         a.plain_text AS raw_text,`
@@ -239,6 +239,8 @@ export class TursoProvider implements DataProvider {
         r.language AS rubric_language
       FROM articles a
       JOIN rubrics r ON r.id = a.rubric_id
+      ${extraJoins}
+      WHERE a.draft = 0
     `;
   }
 
@@ -262,7 +264,7 @@ export class TursoProvider implements DataProvider {
     return `
       FROM articles a
       JOIN rubrics r ON r.id = a.rubric_id
-      WHERE ${languageClause}(
+      WHERE a.draft = 0 AND ${languageClause}(
         ${articleTextMatch}
         OR r.name LIKE ? ESCAPE '\\' COLLATE NOCASE
         OR EXISTS (
@@ -365,10 +367,10 @@ export class TursoProvider implements DataProvider {
     const safePageSize = Math.max(1, pageSize);
     const countRes = language
       ? await this.db.execute({
-          sql: 'SELECT COUNT(*) AS total FROM articles WHERE language = ?',
+          sql: 'SELECT COUNT(*) AS total FROM articles WHERE draft = 0 AND language = ?',
           args: [language],
         })
-      : await this.db.execute('SELECT COUNT(*) AS total FROM articles');
+      : await this.db.execute('SELECT COUNT(*) AS total FROM articles WHERE draft = 0');
     const total = Number(countRes.rows[0]?.total ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
     const safePage = Math.min(Math.max(1, page), totalPages);
@@ -376,7 +378,7 @@ export class TursoProvider implements DataProvider {
 
     const rowsRes = language
       ? await this.db.execute({
-          sql: `${this.baseSelectSql()} WHERE a.language = ? ORDER BY a.published_at DESC LIMIT ? OFFSET ?`,
+          sql: `${this.baseSelectSql()} AND a.language = ? ORDER BY a.published_at DESC LIMIT ? OFFSET ?`,
           args: [language, safePageSize, offset],
         })
       : await this.db.execute({
@@ -397,11 +399,11 @@ export class TursoProvider implements DataProvider {
     const cleanSlug = slug.replace(/^\/+|\/+$/g, '');
     const res = language
       ? await this.db.execute({
-          sql: `${this.baseSelectSql()} WHERE a.slug = ? AND a.language = ? LIMIT 1`,
+          sql: `${this.baseSelectSql()} AND a.slug = ? AND a.language = ? LIMIT 1`,
           args: [cleanSlug, language],
         })
       : await this.db.execute({
-          sql: `${this.baseSelectSql()} WHERE a.slug = ? LIMIT 1`,
+          sql: `${this.baseSelectSql()} AND a.slug = ? LIMIT 1`,
           args: [cleanSlug],
         });
     const hydrated = await this.hydrateArticles(res.rows);
@@ -420,9 +422,10 @@ export class TursoProvider implements DataProvider {
               au.role,
               au.bio,
               au.avatar,
-              COUNT(aa.article_id) AS article_count
+              COUNT(a.id) AS article_count
             FROM authors au
             JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = 0
             WHERE au.language = ?
             GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
             ORDER BY article_count DESC, au.name ASC
@@ -438,9 +441,10 @@ export class TursoProvider implements DataProvider {
             au.role,
             au.bio,
             au.avatar,
-            COUNT(aa.article_id) AS article_count
+            COUNT(a.id) AS article_count
           FROM authors au
-          LEFT JOIN article_authors aa ON aa.author_id = au.id
+          JOIN article_authors aa ON aa.author_id = au.id
+          JOIN articles a ON a.id = aa.article_id AND a.draft = 0
           GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
           ORDER BY article_count DESC, au.name ASC
         `);
@@ -474,13 +478,22 @@ export class TursoProvider implements DataProvider {
               SELECT au.id
               FROM authors au
               JOIN article_authors aa ON aa.author_id = au.id
+              JOIN articles a ON a.id = aa.article_id AND a.draft = 0
               WHERE au.language = ?
               GROUP BY au.id
             )
           `,
           args: [language],
         })
-      : await this.db.execute('SELECT COUNT(*) AS total FROM authors');
+      : await this.db.execute(`
+          SELECT COUNT(*) AS total FROM (
+            SELECT au.id
+            FROM authors au
+            JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = 0
+            GROUP BY au.id
+          )
+        `);
     const total = Number(countRes.rows[0]?.total ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
     const safePage = Math.min(Math.max(1, page), totalPages);
@@ -497,9 +510,10 @@ export class TursoProvider implements DataProvider {
               au.role,
               au.bio,
               au.avatar,
-              COUNT(aa.article_id) AS article_count
+              COUNT(a.id) AS article_count
             FROM authors au
             JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = 0
             WHERE au.language = ?
             GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
             ORDER BY article_count DESC, au.name ASC
@@ -517,9 +531,10 @@ export class TursoProvider implements DataProvider {
               au.role,
               au.bio,
               au.avatar,
-              COUNT(aa.article_id) AS article_count
+              COUNT(a.id) AS article_count
             FROM authors au
-            LEFT JOIN article_authors aa ON aa.author_id = au.id
+            JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = 0
             GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
             ORDER BY article_count DESC, au.name ASC
             LIMIT ? OFFSET ?
@@ -576,18 +591,16 @@ export class TursoProvider implements DataProvider {
     const artRes = language
       ? await this.db.execute({
           sql: `
-            ${this.baseSelectSql()}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = ? AND a.language = ?
+            ${this.baseSelectSql(true, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = ? AND a.language = ?
             ORDER BY a.published_at DESC
           `,
           args: [String(authorRow.id), language],
         })
       : await this.db.execute({
           sql: `
-            ${this.baseSelectSql()}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = ?
+            ${this.baseSelectSql(true, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = ?
             ORDER BY a.published_at DESC
           `,
           args: [String(authorRow.id)],
@@ -632,12 +645,17 @@ export class TursoProvider implements DataProvider {
             SELECT COUNT(*) AS total
             FROM article_authors aa
             JOIN articles a ON a.id = aa.article_id
-            WHERE aa.author_id = ? AND a.language = ?
+            WHERE aa.author_id = ? AND a.draft = 0 AND a.language = ?
           `,
           args: [String(authorRow.id), language],
         })
       : await this.db.execute({
-          sql: 'SELECT COUNT(*) AS total FROM article_authors WHERE author_id = ?',
+          sql: `
+            SELECT COUNT(*) AS total
+            FROM article_authors aa
+            JOIN articles a ON a.id = aa.article_id
+            WHERE aa.author_id = ? AND a.draft = 0
+          `,
           args: [String(authorRow.id)],
         });
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -651,9 +669,8 @@ export class TursoProvider implements DataProvider {
     const artRes = language
       ? await this.db.execute({
           sql: `
-            ${this.baseSelectSql()}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = ? AND a.language = ?
+            ${this.baseSelectSql(true, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = ? AND a.language = ?
             ORDER BY a.published_at DESC
             LIMIT ? OFFSET ?
           `,
@@ -661,9 +678,8 @@ export class TursoProvider implements DataProvider {
         })
       : await this.db.execute({
           sql: `
-            ${this.baseSelectSql()}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = ?
+            ${this.baseSelectSql(true, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = ?
             ORDER BY a.published_at DESC
             LIMIT ? OFFSET ?
           `,
@@ -691,7 +707,7 @@ export class TursoProvider implements DataProvider {
           sql: `
             SELECT r.language, r.slug, r.name, COUNT(a.id) AS count
             FROM rubrics r
-            JOIN articles a ON a.rubric_id = r.id
+            JOIN articles a ON a.rubric_id = r.id AND a.draft = 0
             WHERE r.language = ?
             GROUP BY r.id, r.language, r.slug, r.name
             HAVING count > 0
@@ -702,7 +718,7 @@ export class TursoProvider implements DataProvider {
       : await this.db.execute(`
           SELECT r.language, r.slug, r.name, COUNT(a.id) AS count
           FROM rubrics r
-          LEFT JOIN articles a ON a.rubric_id = r.id
+          LEFT JOIN articles a ON a.rubric_id = r.id AND a.draft = 0
           GROUP BY r.id, r.language, r.slug, r.name
           HAVING count > 0
           ORDER BY count DESC, r.name ASC
@@ -720,9 +736,10 @@ export class TursoProvider implements DataProvider {
     const res = language
       ? await this.db.execute({
           sql: `
-            SELECT t.language, t.slug, t.name, COUNT(at.article_id) AS count
+            SELECT t.language, t.slug, t.name, COUNT(a.id) AS count
             FROM tags t
             JOIN article_tags at ON at.tag_id = t.id
+            JOIN articles a ON a.id = at.article_id AND a.draft = 0
             WHERE t.language = ?
             GROUP BY t.id, t.language, t.slug, t.name
             HAVING count > 0
@@ -731,9 +748,10 @@ export class TursoProvider implements DataProvider {
           args: [language],
         })
       : await this.db.execute(`
-          SELECT t.language, t.slug, t.name, COUNT(at.article_id) AS count
+          SELECT t.language, t.slug, t.name, COUNT(a.id) AS count
           FROM tags t
           LEFT JOIN article_tags at ON at.tag_id = t.id
+          LEFT JOIN articles a ON a.id = at.article_id AND a.draft = 0
           GROUP BY t.id, t.language, t.slug, t.name
           HAVING count > 0
           ORDER BY count DESC, t.name ASC
@@ -773,11 +791,11 @@ export class TursoProvider implements DataProvider {
 
     const countRes = language
       ? await this.db.execute({
-          sql: 'SELECT COUNT(*) AS total FROM articles WHERE rubric_id = ? AND language = ?',
+          sql: 'SELECT COUNT(*) AS total FROM articles WHERE draft = 0 AND rubric_id = ? AND language = ?',
           args: [String(rubricRow.id), language],
         })
       : await this.db.execute({
-          sql: 'SELECT COUNT(*) AS total FROM articles WHERE rubric_id = ?',
+          sql: 'SELECT COUNT(*) AS total FROM articles WHERE draft = 0 AND rubric_id = ?',
           args: [String(rubricRow.id)],
         });
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -790,11 +808,11 @@ export class TursoProvider implements DataProvider {
 
     const rowsRes = language
       ? await this.db.execute({
-          sql: `${this.baseSelectSql()} WHERE a.rubric_id = ? AND a.language = ? ORDER BY a.published_at DESC LIMIT ? OFFSET ?`,
+          sql: `${this.baseSelectSql()} AND a.rubric_id = ? AND a.language = ? ORDER BY a.published_at DESC LIMIT ? OFFSET ?`,
           args: [String(rubricRow.id), language, safePageSize, offset],
         })
       : await this.db.execute({
-          sql: `${this.baseSelectSql()} WHERE a.rubric_id = ? ORDER BY a.published_at DESC LIMIT ? OFFSET ?`,
+          sql: `${this.baseSelectSql()} AND a.rubric_id = ? ORDER BY a.published_at DESC LIMIT ? OFFSET ?`,
           args: [String(rubricRow.id), safePageSize, offset],
         });
 
@@ -840,12 +858,17 @@ export class TursoProvider implements DataProvider {
             SELECT COUNT(*) AS total
             FROM article_tags at
             JOIN articles a ON a.id = at.article_id
-            WHERE at.tag_id = ? AND a.language = ?
+            WHERE at.tag_id = ? AND a.draft = 0 AND a.language = ?
           `,
           args: [String(tagRow.id), language],
         })
       : await this.db.execute({
-          sql: 'SELECT COUNT(*) AS total FROM article_tags WHERE tag_id = ?',
+          sql: `
+            SELECT COUNT(*) AS total
+            FROM article_tags at
+            JOIN articles a ON a.id = at.article_id
+            WHERE at.tag_id = ? AND a.draft = 0
+          `,
           args: [String(tagRow.id)],
         });
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -859,9 +882,8 @@ export class TursoProvider implements DataProvider {
     const rowsRes = language
       ? await this.db.execute({
           sql: `
-            ${this.baseSelectSql()}
-            JOIN article_tags at ON at.article_id = a.id
-            WHERE at.tag_id = ? AND a.language = ?
+            ${this.baseSelectSql(true, 'JOIN article_tags at ON at.article_id = a.id')}
+            AND at.tag_id = ? AND a.language = ?
             ORDER BY a.published_at DESC
             LIMIT ? OFFSET ?
           `,
@@ -869,9 +891,8 @@ export class TursoProvider implements DataProvider {
         })
       : await this.db.execute({
           sql: `
-            ${this.baseSelectSql()}
-            JOIN article_tags at ON at.article_id = a.id
-            WHERE at.tag_id = ?
+            ${this.baseSelectSql(true, 'JOIN article_tags at ON at.article_id = a.id')}
+            AND at.tag_id = ?
             ORDER BY a.published_at DESC
             LIMIT ? OFFSET ?
           `,
@@ -907,7 +928,7 @@ export class TursoProvider implements DataProvider {
               FROM (
                 SELECT ${yearExpr} AS pub_year
                 FROM articles
-                WHERE language = ?
+                WHERE draft = 0 AND language = ?
               )
               WHERE pub_year > 0
               GROUP BY pub_year
@@ -920,6 +941,7 @@ export class TursoProvider implements DataProvider {
             FROM (
               SELECT ${yearExpr} AS pub_year
               FROM articles
+              WHERE draft = 0
             )
             WHERE pub_year > 0
             GROUP BY pub_year
@@ -938,7 +960,7 @@ export class TursoProvider implements DataProvider {
             sql: `
               SELECT CAST(strftime('%Y', published_at) AS INTEGER) AS year, COUNT(*) AS count
               FROM articles
-              WHERE language = ?
+              WHERE draft = 0 AND language = ?
               GROUP BY year
               HAVING year > 0
               ORDER BY year DESC
@@ -948,6 +970,7 @@ export class TursoProvider implements DataProvider {
         : await this.db.execute(`
             SELECT CAST(strftime('%Y', published_at) AS INTEGER) AS year, COUNT(*) AS count
             FROM articles
+            WHERE draft = 0
             GROUP BY year
             HAVING year > 0
             ORDER BY year DESC
@@ -971,11 +994,11 @@ export class TursoProvider implements DataProvider {
     const run = async () => {
       const countRes = language
         ? await this.db.execute({
-            sql: `SELECT COUNT(*) AS total FROM articles a WHERE ${yearPred} AND a.language = ?`,
+            sql: `SELECT COUNT(*) AS total FROM articles a WHERE a.draft = 0 AND ${yearPred} AND a.language = ?`,
             args: [year, language],
           })
         : await this.db.execute({
-            sql: `SELECT COUNT(*) AS total FROM articles a WHERE ${yearPred}`,
+            sql: `SELECT COUNT(*) AS total FROM articles a WHERE a.draft = 0 AND ${yearPred}`,
             args: [year],
           });
       const total = Number(countRes.rows[0]?.total ?? 0);
@@ -988,7 +1011,7 @@ export class TursoProvider implements DataProvider {
         ? await this.db.execute({
             sql: `
               ${this.baseSelectSql()}
-              WHERE ${yearPred} AND a.language = ?
+              AND ${yearPred} AND a.language = ?
               ORDER BY a.published_at DESC
               LIMIT ? OFFSET ?
             `,
@@ -997,7 +1020,7 @@ export class TursoProvider implements DataProvider {
         : await this.db.execute({
             sql: `
               ${this.baseSelectSql()}
-              WHERE ${yearPred}
+              AND ${yearPred}
               ORDER BY a.published_at DESC
               LIMIT ? OFFSET ?
             `,
@@ -1021,11 +1044,11 @@ export class TursoProvider implements DataProvider {
       const endIso = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0)).toISOString();
       const countRes = language
         ? await this.db.execute({
-            sql: `SELECT COUNT(*) AS total FROM articles WHERE published_at >= ? AND published_at < ? AND language = ?`,
+            sql: `SELECT COUNT(*) AS total FROM articles WHERE draft = 0 AND published_at >= ? AND published_at < ? AND language = ?`,
             args: [startIso, endIso, language],
           })
         : await this.db.execute({
-            sql: `SELECT COUNT(*) AS total FROM articles WHERE published_at >= ? AND published_at < ?`,
+            sql: `SELECT COUNT(*) AS total FROM articles WHERE draft = 0 AND published_at >= ? AND published_at < ?`,
             args: [startIso, endIso],
           });
       const total = Number(countRes.rows[0]?.total ?? 0);
@@ -1037,7 +1060,7 @@ export class TursoProvider implements DataProvider {
         ? await this.db.execute({
             sql: `
               ${this.baseSelectSql()}
-              WHERE a.published_at >= ? AND a.published_at < ? AND a.language = ?
+              AND a.published_at >= ? AND a.published_at < ? AND a.language = ?
               ORDER BY a.published_at DESC
               LIMIT ? OFFSET ?
             `,
@@ -1046,7 +1069,7 @@ export class TursoProvider implements DataProvider {
         : await this.db.execute({
             sql: `
               ${this.baseSelectSql()}
-              WHERE a.published_at >= ? AND a.published_at < ?
+              AND a.published_at >= ? AND a.published_at < ?
               ORDER BY a.published_at DESC
               LIMIT ? OFFSET ?
             `,
@@ -1178,7 +1201,7 @@ export class TursoProvider implements DataProvider {
     const args: Array<string | number> = [];
     let sql = select;
     if (language) {
-      sql += ' WHERE a.language = ?';
+      sql += ' AND a.language = ?';
       args.push(language);
     }
     sql += ' ORDER BY a.published_at DESC';

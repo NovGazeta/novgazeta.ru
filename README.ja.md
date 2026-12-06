@@ -56,15 +56,16 @@ npm run dev:stop
 
 1. [Supabase](https://supabase.com) でプロジェクトを作成します。
 2. **SQL Editor** を開き、ブートストラップ用の単一ファイル [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql) を貼り付けて実行します（テーブル、FTS、RPC、RLS、スキーマキャッシュのリロード）。既存プロジェクトでも安全に再実行でき、アーカイブ用の `articles.year` を追加・バックフィルします。
-3. アプリ用の環境変数（`PUBLIC_DATA_SOURCE=supabase`）:
+3. **既存プロジェクト（10 万件超向けスケールアップ）:** あわせて一度 [`scripts/migrate-pg-scale.sql`](scripts/migrate-pg-scale.sql) を実行します — 非正規化の `month` / `ym` / `reading_minutes` / `search_meta` を追加し、切り詰め済み `search_vector`（`search_meta` 含む）を再構築、フィード／アーカイブ用複合インデックスと `search_articles` / `get_archive_years` を更新します。大規模コーパスでは数分かかることがあります。その後コンテンツ migrate を再実行し、upsert で各フィールドを最新に保ってください。
+4. アプリ用の環境変数（`PUBLIC_DATA_SOURCE=supabase`）:
    - `PRIVATE_SUPABASE_URL` — プロジェクト URL
    - `PRIVATE_SUPABASE_KEY` — **anon / publishable** キー（RLS 経由の読み取り専用）
-4. コンテンツ移行用の環境変数:
+5. コンテンツ移行用の環境変数:
    - `PRIVATE_SUPABASE_SERVICE_ROLE_KEY` を設定（Project Settings → API → `service_role`）。upsert 時に RLS をバイパスします
    - `service_role` をクライアントに載せたり git にコミットしたりしないでください
    - RLS 有効後の migrate には `PRIVATE_SUPABASE_KEY` だけでは不十分です
 
-このファイルが Supabase SQL の唯一のソースオブトゥルースです: `search_vector` + `search_articles`、`get_authors_paginated`、`get_archive_years`、trigram インデックス、`anon` / `authenticated` 向けの SELECT のみ RLS。
+このファイルが Supabase SQL のソースオブトゥルースです: 切り詰め済み `search_vector` + GIN/`btree_gin`、`search_articles`、`get_authors_paginated`、`get_archive_years`、trigram インデックス、`anon` / `authenticated` 向けの SELECT のみ RLS。セルフホスト Postgres では [`scripts/schema.postgres.sql`](scripts/schema.postgres.sql) を使います（同じ FTS／インデックス戦略。プロバイダは `ILIKE` ではなく `websearch_to_tsquery` で検索）。
 
 ### Cloudflare D1 セットアップ
 
@@ -79,6 +80,10 @@ D1 **HTTP クエリ API** 経由で、現在の Astro/Vercel SSR ランタイム
    （DDL/インデックスのみ — アーカイブは `published_at` フォールバック、upsert が `year` を書き込みます。
    段階バックフィル: `npm run backfill:year` — 大きなコーパスへの単一 `UPDATE`
    は D1 の CPU / overload 制限に当たります）。
+   `month` / `ym` / `reading_minutes` / `search_meta` が必要な既存 DB は
+   [`scripts/migrate-articles-service-fields.sql`](scripts/migrate-articles-service-fields.sql) を実行
+   （DDL のみ — その後 `npm run migrate` が upsert 時に値を埋めます。FTS トリガーが `search_meta` を付与するよう
+   [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql) を再適用してください）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS articles (
   cover_image TEXT,
   cover_caption TEXT,
   featured BOOLEAN NOT NULL DEFAULT FALSE,
+  draft BOOLEAN NOT NULL DEFAULT FALSE,
   UNIQUE (language, slug)
 );
 
@@ -182,6 +183,7 @@ interface ParsedArticle {
   coverImage: string | null;
   coverCaption: string | null;
   featured: boolean;
+  draft: boolean;
 }
 
 interface MigrationStats {
@@ -327,9 +329,9 @@ async function upsertArticleWithLinks(
         INSERT INTO articles (
           id, language, slug, source, title, subtitle, content_html, plain_text,
           published_at, updated_at, year, month, ym, reading_minutes, search_meta,
-          rubric_id, genre, cover_image, cover_caption, featured
+          rubric_id, genre, cover_image, cover_caption, featured, draft
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(language, slug) DO UPDATE SET
           source = excluded.source,
           title = excluded.title,
@@ -347,7 +349,8 @@ async function upsertArticleWithLinks(
           genre = excluded.genre,
           cover_image = excluded.cover_image,
           cover_caption = excluded.cover_caption,
-          featured = excluded.featured
+          featured = excluded.featured,
+          draft = excluded.draft
       `,
       args: (() => {
         const svc = articleServiceFields(article);
@@ -372,6 +375,7 @@ async function upsertArticleWithLinks(
           article.coverImage,
           article.coverCaption,
           article.featured ? 1 : 0,
+          article.draft ? 1 : 0,
         ];
       })(),
     },
@@ -602,6 +606,7 @@ async function readMarkdownArticles(): Promise<ParsedArticle[]> {
       coverImage: normalizeAssetHref(data.coverImage) ?? null,
       coverCaption: data.coverCaption ? String(data.coverCaption).trim() : null,
       featured: Boolean(data.featured),
+      draft: Boolean(data.draft),
     });
 
     if (shouldLogProgress(current, total)) {
@@ -895,7 +900,11 @@ async function migrateToSqliteBackend(
   const d1 = isD1MigrateLabel(label);
   // D1: one upsert+RETURNING per row (no prior SELECT), paced batches under the 10s window.
   const dictBatchSize = d1 ? 20 : 100;
-  const dictBatchDelayMs = d1 ? 500 : 0;
+  const dictBatchDelayMs = d1 ? 1200 : 0;
+  /** Cool down after tags/dicts before article batches (D1 overload window). */
+  const d1DictToArticlesPauseMs = d1 ? 5000 : 0;
+  const d1ArticlePaceEvery = 15;
+  const d1ArticlePaceDelayMs = 1000;
 
   async function upsertDictionaryPage<T extends ParsedEntity>(
     kind: string,
@@ -1002,6 +1011,13 @@ async function migrateToSqliteBackend(
     `[${label}] Справочники синхронизированы за ${formatDurationMs(performance.now() - dictsStart)}`
   );
 
+  if (d1DictToArticlesPauseMs > 0) {
+    console.log(
+      `[${label}] Пауза ${d1DictToArticlesPauseMs}ms после тегов/справочников перед статьями (D1 cooldown)`
+    );
+    await sleep(d1DictToArticlesPauseMs);
+  }
+
   const articlesStart = performance.now();
   const totalArticles = articles.length;
   const stats: MigrationStats = { inserted: 0, updated: 0, skipped: 0, errors: 0 };
@@ -1073,8 +1089,8 @@ async function migrateToSqliteBackend(
     }
 
     // Keep D1 under the 10s resource window across thousands of article batches.
-    if (d1 && current % 25 === 0) {
-      await sleep(400);
+    if (d1 && current % d1ArticlePaceEvery === 0) {
+      await sleep(d1ArticlePaceDelayMs);
     }
   }
   console.log(
@@ -1317,6 +1333,7 @@ async function migrateToSupabase(
       cover_image: article.coverImage,
       cover_caption: article.coverCaption,
       featured: article.featured,
+      draft: article.draft,
     };
   });
 
@@ -1562,11 +1579,11 @@ async function migrateToPostgres(
             INSERT INTO articles (
               id, language, slug, source, title, subtitle, content_html, plain_text,
               published_at, updated_at, year, month, ym, reading_minutes, search_meta,
-              rubric_id, genre, cover_image, cover_caption, featured
+              rubric_id, genre, cover_image, cover_caption, featured, draft
             )
             VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-              $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
+              $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
             )
             ON CONFLICT (language, slug) DO UPDATE SET
               source = EXCLUDED.source,
@@ -1585,7 +1602,8 @@ async function migrateToPostgres(
               genre = EXCLUDED.genre,
               cover_image = EXCLUDED.cover_image,
               cover_caption = EXCLUDED.cover_caption,
-              featured = EXCLUDED.featured
+              featured = EXCLUDED.featured,
+              draft = EXCLUDED.draft
           `,
           [
             articleId,
@@ -1608,6 +1626,7 @@ async function migrateToPostgres(
             article.coverImage,
             article.coverCaption,
             article.featured,
+            article.draft,
           ]
         );
 

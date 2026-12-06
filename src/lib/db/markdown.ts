@@ -257,6 +257,7 @@ export class MarkdownProvider implements DataProvider {
         coverImage: normalizeAssetHref(data.coverImage ? String(data.coverImage) : undefined),
         coverCaption: data.coverCaption ? String(data.coverCaption).trim() : undefined,
         featured: Boolean(data.featured),
+        draft: Boolean(data.draft),
         breaking: deriveBreaking({
           breaking: Boolean(data.breaking),
           genre: String(data.genre || '').trim(),
@@ -303,7 +304,9 @@ export class MarkdownProvider implements DataProvider {
         .filter((row) => existingSet.has(row.filePath))
         .map((row) => this.parseArticleFile(row.filePath, row.root))
     );
-    const articles = parsed.filter((article): article is Article => article !== null);
+    const articles = parsed
+      .filter((article): article is Article => article !== null)
+      .filter((article) => !article.draft);
 
     const sorted = articles.sort((a, b) => b.publishedAt.getTime() - a.publishedAt.getTime());
     this.cache = { fingerprint, articles: sorted };

@@ -56,15 +56,16 @@ npm run dev:stop
 
 1. Создайте проект в [Supabase](https://supabase.com).
 2. Откройте **SQL Editor**, вставьте и выполните единый bootstrap-файл [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql) (таблицы, FTS, RPC, RLS, перезагрузка schema-cache). Повторный запуск на старых проектах безопасно добавит/заполнит `articles.year` для архива.
-3. Переменные для приложения (`PUBLIC_DATA_SOURCE=supabase`):
+3. **Существующие проекты (масштабирование на 100k+ статей):** один раз выполните также [`scripts/migrate-pg-scale.sql`](scripts/migrate-pg-scale.sql) — добавляет денормализованные `month` / `ym` / `reading_minutes` / `search_meta`, пересобирает усечённый `search_vector` (включая `search_meta`), составные индексы ленты/архива и обновляет `search_articles` / `get_archive_years`. На большом корпусе может занять несколько минут. Затем снова запустите миграцию контента, чтобы upserts поддерживали поля актуальными.
+4. Переменные для приложения (`PUBLIC_DATA_SOURCE=supabase`):
    - `PRIVATE_SUPABASE_URL` — URL проекта
    - `PRIVATE_SUPABASE_KEY` — ключ **anon / publishable** (только чтение через RLS)
-4. Переменные для миграции контента:
+5. Переменные для миграции контента:
    - задайте `PRIVATE_SUPABASE_SERVICE_ROLE_KEY` (Project Settings → API → `service_role`); обходит RLS при upsert
    - не помещайте `service_role` в клиент и не коммитьте в git
    - одного `PRIVATE_SUPABASE_KEY` недостаточно для migrate после включения RLS
 
-Этот файл — единственный источник истины по SQL для Supabase: `search_vector` + `search_articles`, `get_authors_paginated`, `get_archive_years`, trigram-индексы и SELECT-only RLS для `anon` / `authenticated`.
+Этот файл — SQL-источник истины для Supabase: усечённый `search_vector` + GIN/`btree_gin`, `search_articles`, `get_authors_paginated`, `get_archive_years`, trigram-индексы и SELECT-only RLS для `anon` / `authenticated`. Для self-hosted Postgres используйте [`scripts/schema.postgres.sql`](scripts/schema.postgres.sql) (та же стратегия FTS/индексов; провайдер ищет через `websearch_to_tsquery`, а не `ILIKE`).
 
 ### Настройка Cloudflare D1
 
@@ -79,6 +80,10 @@ npm run dev:stop
    (только DDL/индексы — архив работает через fallback на `published_at`; upserts пишут `year`.
    Пошаговый бэкфилл: `npm run backfill:year` — один `UPDATE` по большому корпусу
    упирается в CPU / overload D1).
+   Для существующих БД, которым нужны `month` / `ym` / `reading_minutes` / `search_meta`: выполните
+   [`scripts/migrate-articles-service-fields.sql`](scripts/migrate-articles-service-fields.sql)
+   (только DDL — затем `npm run migrate` заполняет значения при upsert; заново примените
+   [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql), чтобы FTS-триггеры дописывали `search_meta`).
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

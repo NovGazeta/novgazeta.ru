@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS articles (
   cover_image TEXT,
   cover_caption TEXT,
   featured BOOLEAN NOT NULL DEFAULT FALSE,
+  -- false = published, true = draft (hidden from public queries).
+  draft BOOLEAN NOT NULL DEFAULT FALSE,
   UNIQUE (language, slug)
 );
 
@@ -76,6 +78,7 @@ ALTER TABLE articles ADD COLUMN IF NOT EXISTS month INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS ym INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS reading_minutes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS search_meta TEXT NOT NULL DEFAULT '';
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS draft BOOLEAN NOT NULL DEFAULT FALSE;
 
 UPDATE articles
 SET

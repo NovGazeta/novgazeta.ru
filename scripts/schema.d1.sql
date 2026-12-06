@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS articles (
   cover_image TEXT,
   cover_caption TEXT,
   featured INTEGER NOT NULL DEFAULT 0,
+  -- 0 = published, 1 = draft (hidden from public queries).
+  draft INTEGER NOT NULL DEFAULT 0,
   UNIQUE (language, slug)
 );
 

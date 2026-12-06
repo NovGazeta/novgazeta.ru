@@ -151,7 +151,7 @@ export class PostgresProvider implements DataProvider {
     };
   }
 
-  private baseSelectSql(includeBody = true): string {
+  private baseSelectSql(includeBody = true, extraJoins = ''): string {
     const bodyCols = includeBody
       ? `a.content_html,
         a.plain_text AS raw_text,`
@@ -216,6 +216,8 @@ export class PostgresProvider implements DataProvider {
         ) AS tags
       FROM articles a
       LEFT JOIN rubrics r ON r.id = a.rubric_id
+      ${extraJoins}
+      WHERE a.draft = false
     `;
   }
 
@@ -227,10 +229,11 @@ export class PostgresProvider implements DataProvider {
   private searchWhereSql(queryParam: string, languageParam?: string): string {
     const languageClause = languageParam ? `a.language = ${languageParam} AND ` : '';
     return `
-      WHERE ${languageClause}a.id IN (
+      WHERE ${languageClause}a.draft = false AND a.id IN (
         SELECT id
         FROM articles
-        WHERE search_vector @@ websearch_to_tsquery('simple', ${queryParam})
+        WHERE draft = false
+          AND search_vector @@ websearch_to_tsquery('simple', ${queryParam})
           ${languageParam ? `AND language = ${languageParam}` : ''}
 
         UNION
@@ -238,7 +241,8 @@ export class PostgresProvider implements DataProvider {
         SELECT a2.id
         FROM rubrics r
         JOIN articles a2 ON a2.rubric_id = r.id
-        WHERE to_tsvector('simple', coalesce(r.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
+        WHERE a2.draft = false
+          AND to_tsvector('simple', coalesce(r.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
           ${languageParam ? `AND a2.language = ${languageParam}` : ''}
 
         UNION
@@ -247,7 +251,8 @@ export class PostgresProvider implements DataProvider {
         FROM authors au
         JOIN article_authors aa ON aa.author_id = au.id
         JOIN articles a2 ON a2.id = aa.article_id
-        WHERE to_tsvector('simple', coalesce(au.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
+        WHERE a2.draft = false
+          AND to_tsvector('simple', coalesce(au.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
           ${languageParam ? `AND a2.language = ${languageParam}` : ''}
 
         UNION
@@ -256,7 +261,8 @@ export class PostgresProvider implements DataProvider {
         FROM tags t
         JOIN article_tags at ON at.tag_id = t.id
         JOIN articles a2 ON a2.id = at.article_id
-        WHERE to_tsvector('simple', coalesce(t.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
+        WHERE a2.draft = false
+          AND to_tsvector('simple', coalesce(t.name, '')) @@ websearch_to_tsquery('simple', ${queryParam})
           ${languageParam ? `AND a2.language = ${languageParam}` : ''}
       )`;
   }
@@ -271,11 +277,11 @@ export class PostgresProvider implements DataProvider {
 
     const countRes = language
       ? await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE language = $1',
+          'SELECT COUNT(*)::int AS total FROM articles WHERE draft = false AND language = $1',
           [language]
         )
       : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles'
+          'SELECT COUNT(*)::int AS total FROM articles WHERE draft = false'
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
@@ -284,7 +290,7 @@ export class PostgresProvider implements DataProvider {
 
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql(false)} WHERE a.language = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
+          `${this.baseSelectSql(false)} AND a.language = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
           [language, safePageSize, offset]
         )
       : await this.pool.query<PgArticleRow>(
@@ -305,10 +311,10 @@ export class PostgresProvider implements DataProvider {
     const cleanSlug = slug.replace(/^\/+|\/+$/g, '');
     const res = language
       ? await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql()} WHERE a.slug = $1 AND a.language = $2 LIMIT 1`,
+          `${this.baseSelectSql()} AND a.slug = $1 AND a.language = $2 LIMIT 1`,
           [cleanSlug, language]
         )
-      : await this.pool.query<PgArticleRow>(`${this.baseSelectSql()} WHERE a.slug = $1 LIMIT 1`, [
+      : await this.pool.query<PgArticleRow>(`${this.baseSelectSql()} AND a.slug = $1 LIMIT 1`, [
           cleanSlug,
         ]);
     const row = res.rows[0];
@@ -336,9 +342,10 @@ export class PostgresProvider implements DataProvider {
               au.role,
               au.bio,
               au.avatar,
-              COUNT(aa.article_id)::int AS article_count
+              COUNT(a.id)::int AS article_count
             FROM authors au
             JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = false
             WHERE au.language = $1
             GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
             ORDER BY article_count DESC, au.name ASC
@@ -363,9 +370,10 @@ export class PostgresProvider implements DataProvider {
             au.role,
             au.bio,
             au.avatar,
-            COUNT(aa.article_id)::int AS article_count
+            COUNT(a.id)::int AS article_count
           FROM authors au
-          LEFT JOIN article_authors aa ON aa.author_id = au.id
+          JOIN article_authors aa ON aa.author_id = au.id
+          JOIN articles a ON a.id = aa.article_id AND a.draft = false
           GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
           ORDER BY article_count DESC, au.name ASC
         `);
@@ -402,15 +410,22 @@ export class PostgresProvider implements DataProvider {
               SELECT au.id
               FROM authors au
               JOIN article_authors aa ON aa.author_id = au.id
+              JOIN articles a ON a.id = aa.article_id AND a.draft = false
               WHERE au.language = $1
               GROUP BY au.id
             ) scoped
           `,
           [language]
         )
-      : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM authors'
-        );
+      : await this.pool.query<{ total: string | number }>(`
+          SELECT COUNT(*)::int AS total FROM (
+            SELECT au.id
+            FROM authors au
+            JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = false
+            GROUP BY au.id
+          ) scoped
+        `);
     const total = Number(countRes.rows[0]?.total ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safePageSize));
     const safePage = Math.min(requestedPage, totalPages);
@@ -436,9 +451,10 @@ export class PostgresProvider implements DataProvider {
               au.role,
               au.bio,
               au.avatar,
-              COUNT(aa.article_id)::int AS article_count
+              COUNT(a.id)::int AS article_count
             FROM authors au
             JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = false
             WHERE au.language = $1
             GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
             ORDER BY article_count DESC, au.name ASC
@@ -465,9 +481,10 @@ export class PostgresProvider implements DataProvider {
               au.role,
               au.bio,
               au.avatar,
-              COUNT(aa.article_id)::int AS article_count
+              COUNT(a.id)::int AS article_count
             FROM authors au
-            LEFT JOIN article_authors aa ON aa.author_id = au.id
+            JOIN article_authors aa ON aa.author_id = au.id
+            JOIN articles a ON a.id = aa.article_id AND a.draft = false
             GROUP BY au.id, au.language, au.slug, au.name, au.role, au.bio, au.avatar
             ORDER BY article_count DESC, au.name ASC
             LIMIT $1 OFFSET $2
@@ -540,18 +557,16 @@ export class PostgresProvider implements DataProvider {
     const artRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql(false)}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = $1 AND a.language = $2
+            ${this.baseSelectSql(false, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = $1 AND a.language = $2
             ORDER BY a.published_at DESC
           `,
           [authorRow.id, language]
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql(false)}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = $1
+            ${this.baseSelectSql(false, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = $1
             ORDER BY a.published_at DESC
           `,
           [authorRow.id]
@@ -612,12 +627,17 @@ export class PostgresProvider implements DataProvider {
             SELECT COUNT(*)::int AS total
             FROM article_authors aa
             JOIN articles a ON a.id = aa.article_id
-            WHERE aa.author_id = $1 AND a.language = $2
+            WHERE aa.author_id = $1 AND a.draft = false AND a.language = $2
           `,
           [authorRow.id, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM article_authors WHERE author_id = $1',
+          `
+            SELECT COUNT(*)::int AS total
+            FROM article_authors aa
+            JOIN articles a ON a.id = aa.article_id
+            WHERE aa.author_id = $1 AND a.draft = false
+          `,
           [authorRow.id]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -632,9 +652,8 @@ export class PostgresProvider implements DataProvider {
     const artRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql(false)}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = $1 AND a.language = $2
+            ${this.baseSelectSql(false, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = $1 AND a.language = $2
             ORDER BY a.published_at DESC
             LIMIT $3 OFFSET $4
           `,
@@ -642,9 +661,8 @@ export class PostgresProvider implements DataProvider {
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql(false)}
-            JOIN article_authors aa ON aa.article_id = a.id
-            WHERE aa.author_id = $1
+            ${this.baseSelectSql(false, 'JOIN article_authors aa ON aa.article_id = a.id')}
+            AND aa.author_id = $1
             ORDER BY a.published_at DESC
             LIMIT $2 OFFSET $3
           `,
@@ -677,7 +695,7 @@ export class PostgresProvider implements DataProvider {
           `
             SELECT r.language, r.slug, r.name, COUNT(a.id)::int AS count
             FROM rubrics r
-            JOIN articles a ON a.rubric_id = r.id
+            JOIN articles a ON a.rubric_id = r.id AND a.draft = false
             WHERE r.language = $1
             GROUP BY r.id, r.language, r.slug, r.name
             HAVING COUNT(a.id) > 0
@@ -693,7 +711,7 @@ export class PostgresProvider implements DataProvider {
         }>(`
           SELECT r.language, r.slug, r.name, COUNT(a.id)::int AS count
           FROM rubrics r
-          LEFT JOIN articles a ON a.rubric_id = r.id
+          LEFT JOIN articles a ON a.rubric_id = r.id AND a.draft = false
           GROUP BY r.id, r.language, r.slug, r.name
           HAVING COUNT(a.id) > 0
           ORDER BY count DESC, r.name ASC
@@ -716,12 +734,13 @@ export class PostgresProvider implements DataProvider {
           count: string | number;
         }>(
           `
-            SELECT t.language, t.slug, t.name, COUNT(at.article_id)::int AS count
+            SELECT t.language, t.slug, t.name, COUNT(a.id)::int AS count
             FROM tags t
             JOIN article_tags at ON at.tag_id = t.id
+            JOIN articles a ON a.id = at.article_id AND a.draft = false
             WHERE t.language = $1
             GROUP BY t.id, t.language, t.slug, t.name
-            HAVING COUNT(at.article_id) > 0
+            HAVING COUNT(a.id) > 0
             ORDER BY count DESC, t.name ASC
           `,
           [language]
@@ -732,11 +751,12 @@ export class PostgresProvider implements DataProvider {
           name: string;
           count: string | number;
         }>(`
-          SELECT t.language, t.slug, t.name, COUNT(at.article_id)::int AS count
+          SELECT t.language, t.slug, t.name, COUNT(a.id)::int AS count
           FROM tags t
           LEFT JOIN article_tags at ON at.tag_id = t.id
+          LEFT JOIN articles a ON a.id = at.article_id AND a.draft = false
           GROUP BY t.id, t.language, t.slug, t.name
-          HAVING COUNT(at.article_id) > 0
+          HAVING COUNT(a.id) > 0
           ORDER BY count DESC, t.name ASC
         `);
 
@@ -781,11 +801,11 @@ export class PostgresProvider implements DataProvider {
 
     const countRes = language
       ? await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE rubric_id = $1 AND language = $2',
+          'SELECT COUNT(*)::int AS total FROM articles WHERE draft = false AND rubric_id = $1 AND language = $2',
           [rubricRow.id, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM articles WHERE rubric_id = $1',
+          'SELECT COUNT(*)::int AS total FROM articles WHERE draft = false AND rubric_id = $1',
           [rubricRow.id]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -799,11 +819,11 @@ export class PostgresProvider implements DataProvider {
 
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql(false)} WHERE a.rubric_id = $1 AND a.language = $2 ORDER BY a.published_at DESC LIMIT $3 OFFSET $4`,
+          `${this.baseSelectSql(false)} AND a.rubric_id = $1 AND a.language = $2 ORDER BY a.published_at DESC LIMIT $3 OFFSET $4`,
           [rubricRow.id, language, safePageSize, offset]
         )
       : await this.pool.query<PgArticleRow>(
-          `${this.baseSelectSql(false)} WHERE a.rubric_id = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
+          `${this.baseSelectSql(false)} AND a.rubric_id = $1 ORDER BY a.published_at DESC LIMIT $2 OFFSET $3`,
           [rubricRow.id, safePageSize, offset]
         );
 
@@ -856,12 +876,17 @@ export class PostgresProvider implements DataProvider {
             SELECT COUNT(*)::int AS total
             FROM article_tags at
             JOIN articles a ON a.id = at.article_id
-            WHERE at.tag_id = $1 AND a.language = $2
+            WHERE at.tag_id = $1 AND a.draft = false AND a.language = $2
           `,
           [tagRow.id, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          'SELECT COUNT(*)::int AS total FROM article_tags WHERE tag_id = $1',
+          `
+            SELECT COUNT(*)::int AS total
+            FROM article_tags at
+            JOIN articles a ON a.id = at.article_id
+            WHERE at.tag_id = $1 AND a.draft = false
+          `,
           [tagRow.id]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -876,9 +901,8 @@ export class PostgresProvider implements DataProvider {
     const rowsRes = language
       ? await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql(false)}
-            JOIN article_tags at ON at.article_id = a.id
-            WHERE at.tag_id = $1 AND a.language = $2
+            ${this.baseSelectSql(false, 'JOIN article_tags at ON at.article_id = a.id')}
+            AND at.tag_id = $1 AND a.language = $2
             ORDER BY a.published_at DESC
             LIMIT $3 OFFSET $4
           `,
@@ -886,9 +910,8 @@ export class PostgresProvider implements DataProvider {
         )
       : await this.pool.query<PgArticleRow>(
           `
-            ${this.baseSelectSql(false)}
-            JOIN article_tags at ON at.article_id = a.id
-            WHERE at.tag_id = $1
+            ${this.baseSelectSql(false, 'JOIN article_tags at ON at.article_id = a.id')}
+            AND at.tag_id = $1
             ORDER BY a.published_at DESC
             LIMIT $2 OFFSET $3
           `,
@@ -942,7 +965,7 @@ export class PostgresProvider implements DataProvider {
             FROM (
               SELECT ${yearExpr} AS pub_year
               FROM articles
-              WHERE language = $1
+              WHERE draft = false AND language = $1
             ) AS t
             WHERE pub_year > 0
             GROUP BY pub_year
@@ -958,6 +981,7 @@ export class PostgresProvider implements DataProvider {
           FROM (
             SELECT ${yearExpr} AS pub_year
             FROM articles
+            WHERE draft = false
           ) AS t
           WHERE pub_year > 0
           GROUP BY pub_year
@@ -982,11 +1006,11 @@ export class PostgresProvider implements DataProvider {
 
     const countRes = language
       ? await this.pool.query<{ total: string | number }>(
-          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearFilter} AND a.language = $2`,
+          `SELECT COUNT(*)::int AS total FROM articles a WHERE a.draft = false AND ${yearFilter} AND a.language = $2`,
           [year, language]
         )
       : await this.pool.query<{ total: string | number }>(
-          `SELECT COUNT(*)::int AS total FROM articles a WHERE ${yearFilter}`,
+          `SELECT COUNT(*)::int AS total FROM articles a WHERE a.draft = false AND ${yearFilter}`,
           [year]
         );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -998,7 +1022,7 @@ export class PostgresProvider implements DataProvider {
       ? await this.pool.query<PgArticleRow>(
           `
             ${this.baseSelectSql(false)}
-            WHERE ${yearFilter} AND a.language = $2
+            AND ${yearFilter} AND a.language = $2
             ORDER BY a.published_at DESC
             LIMIT $3 OFFSET $4
           `,
@@ -1007,7 +1031,7 @@ export class PostgresProvider implements DataProvider {
       : await this.pool.query<PgArticleRow>(
           `
             ${this.baseSelectSql(false)}
-            WHERE ${yearFilter}
+            AND ${yearFilter}
             ORDER BY a.published_at DESC
             LIMIT $2 OFFSET $3
           `,
@@ -1131,7 +1155,7 @@ export class PostgresProvider implements DataProvider {
     let sql = this.baseSelectSql(includeBody);
     if (language) {
       args.push(language);
-      sql += ` WHERE a.language = $${args.length}`;
+      sql += ` AND a.language = $${args.length}`;
     }
     sql += ' ORDER BY a.published_at DESC';
     if (limit != null) {

@@ -56,15 +56,16 @@ npm run dev:stop
 
 1. 在 [Supabase](https://supabase.com) 创建项目。
 2. 打开 **SQL Editor**，粘贴并运行唯一引导文件 [`scripts/schema.supabase.sql`](scripts/schema.supabase.sql)（表、FTS、RPC、RLS、模式缓存重载）。可在旧项目上安全重跑，以添加/回填归档用的 `articles.year`。
-3. 应用环境变量（`PUBLIC_DATA_SOURCE=supabase`）：
+3. **已有项目（面向 10 万+ 篇文章的扩容）：** 再运行一次 [`scripts/migrate-pg-scale.sql`](scripts/migrate-pg-scale.sql) — 添加反规范化字段 `month` / `ym` / `reading_minutes` / `search_meta`，重建截断后的 `search_vector`（含 `search_meta`）、信息流/归档复合索引，并刷新 `search_articles` / `get_archive_years`。大型语料可能需要数分钟。之后重新跑内容迁移，以便 upsert 保持这些字段最新。
+4. 应用环境变量（`PUBLIC_DATA_SOURCE=supabase`）：
    - `PRIVATE_SUPABASE_URL` — 项目 URL
    - `PRIVATE_SUPABASE_KEY` — **anon / publishable** 密钥（经 RLS 只读）
-4. 内容迁移环境变量：
+5. 内容迁移环境变量：
    - 设置 `PRIVATE_SUPABASE_SERVICE_ROLE_KEY`（Project Settings → API → `service_role`）；upsert 时绕过 RLS
    - 切勿将 `service_role` 放入客户端或提交到 git
    - 启用 RLS 后仅靠 `PRIVATE_SUPABASE_KEY` 不足以执行 migrate
 
-该文件是 Supabase SQL 的唯一真相源：`search_vector` + `search_articles`、`get_authors_paginated`、`get_archive_years`、trigram 索引，以及面向 `anon` / `authenticated` 的仅 SELECT RLS。
+该文件是 Supabase SQL 的真相源：截断后的 `search_vector` + GIN/`btree_gin`、`search_articles`、`get_authors_paginated`、`get_archive_years`、trigram 索引，以及面向 `anon` / `authenticated` 的仅 SELECT RLS。自托管 Postgres 请使用 [`scripts/schema.postgres.sql`](scripts/schema.postgres.sql)（相同的 FTS/索引策略；提供方通过 `websearch_to_tsquery` 搜索，而非 `ILIKE`）。
 
 ### Cloudflare D1 配置
 
@@ -79,6 +80,10 @@ npm run dev:stop
    （仅 DDL/索引 — 归档可用 `published_at` 回退；upsert 会写入 `year`。
    分批回填：`npm run backfill:year` — 对大型语料的一次 `UPDATE`
    会触达 D1 CPU / overload 限制）。
+   需要 `month` / `ym` / `reading_minutes` / `search_meta` 的已有库：运行
+   [`scripts/migrate-articles-service-fields.sql`](scripts/migrate-articles-service-fields.sql)
+   （仅 DDL — 随后 `npm run migrate` 在 upsert 时写入值；请重新应用
+   [`scripts/migrate-d1-fts.sql`](scripts/migrate-d1-fts.sql)，使 FTS 触发器附加 `search_meta`）。
 
 ```sh
 npx wrangler d1 execute <DATABASE_NAME> --remote --file=./scripts/schema.d1.sql

@@ -63,6 +63,8 @@ export interface Article {
   coverImage?: string;
   coverCaption?: string;
   featured: boolean;
+  /** When true, article is omitted from the public site (editorial draft). */
+  draft?: boolean;
   /** Urgent / breaking — from frontmatter, genre, or a tag such as "срочно" / "breaking". */
   breaking: boolean;
 }
